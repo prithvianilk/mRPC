@@ -191,7 +191,9 @@ try {
   // Avoid competing with test input and screen recording on the hosted software renderer.
   if (onGitHub) {
     adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "0");
-    adb("shell", "settings", "put", "global", "animator_duration_scale", "0");
+    for (const setting of ["window_animation_scale", "transition_animation_scale", "animator_duration_scale"]) {
+      adb("shell", "settings", "put", "global", setting, "0");
+    }
   }
   adb("shell", "input", "keyevent", "KEYCODE_WAKEUP");
   adb("shell", "wm", "dismiss-keyguard");
