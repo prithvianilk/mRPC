@@ -3,8 +3,7 @@
   "compilerOptions": {
     "declaration": false,
     "rootDir": "test",
-    "outDir": "build/test",
-    "noEmitOnError": true
+    "noEmit": true
   },
   "include": ["test"]
 }

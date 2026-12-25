@@ -4,9 +4,9 @@ An RPC spec for accessing a mobile device remotely from a server.
 
 This repository includes a Node.js SDK and an Android companion for reading data from a paired phone. One relay can serve multiple phones. The host application controls who receives each pairing code and who can use each resulting handle.
 
-## Node.js
+## TypeScript SDK
 
-Run `npm ci` and `npm run build`. The SDK starts the relay and you create one handle per phone.
+Use Bun 1.5.0 to run `bun install --frozen-lockfile` and `bun run build`. The SDK starts the relay and you create one handle per phone.
 
 ```ts
 import { MobilePhone, newMobilePhoneServer } from "mrpc";
@@ -37,11 +37,11 @@ The Android pairing screen uses Instrument Serif, Inter, and the supplied [Super
 
 ## Tests
 
-Run `npm test` for the relay tests or `npm run test:e2e:android` for the full run. The end-to-end runner builds the library and a test-only APK, boots an isolated headless Android emulator, starts a local TLS relay, and tests pairing and search over WSS. It seeds test messages using documented or observed HDFC Bank, American Express, and Amazon account sender IDs and publicly reported wording. The American Express fixture combines its documented Canadian mobile wallet short code with wording reported separately in the UK. All codes and transaction details are test data. The runner checks the full returned bodies, disconnects, forces Doze, wakes the emulator locally, and pairs again. It tears down the test emulator and relay afterward and exits nonzero on failure.
+Run `bun run test` for the relay tests or `bun run test:e2e:android` for the full run. The end-to-end runner builds the library and a test-only APK, boots an isolated headless Android emulator, starts a local TLS relay, and tests pairing and search over WSS. It seeds test messages using documented or observed HDFC Bank, American Express, and Amazon account sender IDs and publicly reported wording. The American Express fixture combines its documented Canadian mobile wallet short code with wording reported separately in the UK. All codes and transaction details are test data. The runner checks the full returned bodies, disconnects, forces Doze, wakes the emulator locally, and pairs again. It tears down the test emulator and relay afterward and exits nonzero on failure.
 
 In addition to the build tools above, the runner needs OpenSSL, Android Emulator, platform-tools, Android SDK command-line tools, and the Android 35 Google APIs system image for the host CPU. Set `ANDROID_HOME` to the SDK location and `GRADLE` to the Gradle executable if they aren't discovered automatically.
 
-In CI, use a runner with Android emulator acceleration available (KVM on Linux), install the prerequisites, then run `npm ci` and `npm run test:e2e:android`. The job supplies its own emulator, relay, TLS material, and SMS fixtures. No phone or external service account is needed.
+In CI, use a runner with Android emulator acceleration available (KVM on Linux), install the prerequisites, then run `bun install --frozen-lockfile` and `bun run test:e2e:android`. The job supplies its own emulator, relay, TLS material, and SMS fixtures. No phone or external service account is needed.
 
 The test starts the companion activity, drives the Host and masked Password form by Android resource IDs, and checks that contacts and SMS work after the standard Android permission prompts. UI timeouts report the foreground activity and visible app control IDs without printing field contents.
 
