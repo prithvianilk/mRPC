@@ -9,7 +9,8 @@ participant "Kotlin companion" as Phone
 actor "Phone owner" as Owner
 participant "Android APIs" as Android
 
-Host -> Library : MobilePhone.new(server) returns a handle with a code
+Host -> Library : MobilePhone.new(server) creates a phone handle
+Host -> Library : server.getUrl() and phone.getCode()
 Owner -> Phone : Enter pairing code
 Phone -> Library : Open outbound WSS and redeem code
 Library -> Library : Store pairing and socket in memory
