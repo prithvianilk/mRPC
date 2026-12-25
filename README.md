@@ -1,6 +1,8 @@
-# mRPC
+# mRPC - mobile RPC
 
-A Node.js library and Android companion for reading data from a paired phone. One relay can serve multiple phones. The host application controls who receives each pairing code and who can use each resulting handle.
+An RPC spec for accessing a mobile device remotely from a server.
+
+This repository includes a Node.js SDK and an Android companion for reading data from a paired phone. One relay can serve multiple phones. The host application controls who receives each pairing code and who can use each resulting handle.
 
 ## Node.js
 
