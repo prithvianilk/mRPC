@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { connect as connectTcp } from "node:net";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
 import { MobilePhone, newMobilePhoneServer } from "../dist/index.js";
 
@@ -117,4 +119,23 @@ test("closes the server before it starts listening", async t => {
   assert.equal(phone.state, "closed");
   assert.throws(() => MobilePhone.new(server), { code: "closed" });
   assert.throws(() => newMobilePhoneServer({ host: "0.0.0.0" }), /TLS/);
+});
+
+test("shuts down while clients are still sending headers or negotiating TLS", async t => {
+  for (const [scheme, tls] of [["HTTP", undefined], ["HTTPS", {}]]) {
+    await t.test(scheme, async subtest => {
+      const server = fixture(subtest, { tls });
+      const { hostname, port } = new URL(await server.url);
+      const client = connectTcp(Number(port), hostname);
+      try {
+        await once(client, "connect");
+        if (!tls) client.write("GET / HTTP/1.1\r\nHost: localhost\r\n");
+        await delay(25);
+        const disconnected = once(client, "close", { signal: AbortSignal.timeout(1_000) });
+        await Promise.all([server.close(), disconnected]);
+      } finally {
+        client.destroy();
+      }
+    });
+  }
 });

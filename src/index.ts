@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type RequestListener } from "node:http";
 import { createServer as createHttpsServer, type ServerOptions as TlsOptions } from "node:https";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 
@@ -290,6 +290,11 @@ export function newMobilePhoneServer({
   const notFound: RequestListener = (_request, response) => response.writeHead(404).end();
   const listener = tls ? createHttpsServer(tls, notFound) : createHttpServer(notFound);
   const relay = createPhoneServer({ path, pairingLifetimeMs });
+  const connections = new Set<Socket>();
+  listener.on("connection", socket => {
+    connections.add(socket);
+    socket.once("close", () => connections.delete(socket));
+  });
   listener.on("upgrade", (request, socket, head) => {
     if (!relay.handleUpgrade(request, socket, head)) socket.destroy();
   });
@@ -312,6 +317,8 @@ export function newMobilePhoneServer({
         relay.close();
         closing = url.then(() => new Promise<void>((resolve, reject) => {
           listener.close(error => error ? reject(error) : resolve());
+          // Include connections still negotiating TLS or sending their HTTP headers.
+          for (const socket of connections) socket.destroy();
         }), () => {});
       }
       return closing;
