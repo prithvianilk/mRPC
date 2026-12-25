@@ -1,4 +1,4 @@
-package com.mrpc
+package com.prithvianilk.mrpc
 
 import android.Manifest
 import android.animation.ValueAnimator
