@@ -6,7 +6,12 @@
   "types": "./dist/index.d.ts",
   "exports": "./dist/index.js",
   "files": ["dist"],
-  "scripts": {"build":"tsc", "test":"npm run build && node --test test/relay.test.mjs", "test:e2e:android":"node test/run-android-e2e.mjs"},
+  "scripts": {
+    "build": "tsc",
+    "build:tests": "npm run build && tsc -p tsconfig.test.json",
+    "test": "npm run build:tests && node --test build/test/relay.test.js",
+    "test:e2e:android": "npm run build:tests && node build/test/run-android-e2e.js"
+  },
   "engines":{"node":">=20"},
   "dependencies":{"ws":"^8.18.3"},
   "devDependencies":{"@types/node":"^20.19.0","@types/ws":"^8.18.1","typescript":"^5.9.3"}

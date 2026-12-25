@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { MobilePhone } from "mrpc";
 
 const fixtures = [
   // Sender from https://www.hdfc.bank.in/h-security and wording adapted from
@@ -15,10 +16,10 @@ const fixtures = [
 
 export const smsBatchFilter = { desc: " is " };
 
-const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
-const stringBinding = (column, value) => shellQuote(`${column}:s:${value.replaceAll("\\", "\\\\").replaceAll(":", "\\:")}`);
+const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+const stringBinding = (column: string, value: string) => shellQuote(`${column}:s:${value.replaceAll("\\", "\\\\").replaceAll(":", "\\:")}`);
 
-export function seedSmsFixtures(adb) {
+export function seedSmsFixtures(adb: (...args: string[]) => string) {
   // Seed the real inbox so branded sender IDs don't depend on emulator modem delivery.
   adb("shell", "cmd", "appops", "set", "com.android.shell", "WRITE_SMS", "allow");
   try {
@@ -36,7 +37,7 @@ export function seedSmsFixtures(adb) {
   }
 }
 
-export async function assertSmsSearch(phone) {
+export async function assertSmsSearch(phone: MobilePhone) {
   const all = await phone.searchMessages(smsBatchFilter);
   assert.equal(all.length, fixtures.length, "Search must return all three synthetic messages");
 
