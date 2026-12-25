@@ -1,22 +1,15 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { createServer } from "node:http";
 import { test } from "node:test";
 import WebSocket from "ws";
-import { createPhoneServer } from "../dist/index.js";
+import { MobilePhone, newMobilePhoneServer } from "../dist/index.js";
 
 const smsFixture = { address: "+15550100001", body: "Test%_ " + "long ".repeat(250) + "message", timestamp: 1 };
 
-async function fixture(t, options) {
-  const relay = createPhoneServer(options);
-  const server = createServer();
-  server.on("upgrade", (request, socket, head) => {
-    if (!relay.handleUpgrade(request, socket, head)) socket.destroy();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => { relay.close(); server.close(); });
-  return { ...relay, url: "ws://127.0.0.1:" + server.address().port + "/phone" };
+function fixture(t, options) {
+  const server = newMobilePhoneServer(options);
+  t.after(() => server.close());
+  return server;
 }
 
 async function connect(url, auth, batteryPercent = 73) {
@@ -44,29 +37,31 @@ async function connect(url, auth, batteryPercent = 73) {
 }
 
 test("rejects invalid auth, consumes codes once, and isolates phone handles", async t => {
-  const { MobilePhone, url } = await fixture(t);
-  const first = MobilePhone.new();
-  const second = MobilePhone.new();
-  assert.equal(first.phone.state, "pending");
-  await assert.rejects(first.phone.getDeviceStatus(), { code: "offline" });
+  const server = fixture(t);
+  const first = MobilePhone.new(server);
+  const second = MobilePhone.new(server);
+  const url = await server.url;
+  assert.match(url, /^ws:\/\/127\.0\.0\.1:\d+\/phone$/);
+  assert.equal(first.state, "pending");
+  await assert.rejects(first.getDeviceStatus(), { code: "offline" });
   assert.deepEqual((await connect(url, { type: "pair", code: "wrong" })).ready, { closed: 1008 });
   assert.deepEqual((await connect(url, { type: "resume", credential: "wrong" })).ready, { closed: 1008 });
-  const active = first.phone.waitUntilActive();
+  const active = first.waitUntilActive();
   await connect(url, { type: "pair", code: first.code }, 10);
   await active;
-  assert.equal(second.phone.state, "pending");
+  assert.equal(second.state, "pending");
   assert.deepEqual((await connect(url, { type: "pair", code: first.code })).ready, { closed: 1008 });
   await connect(url, { type: "pair", code: second.code }, 99);
-  assert.equal((await first.phone.getDeviceStatus()).batteryPercent, 10);
-  assert.equal((await second.phone.getDeviceStatus()).batteryPercent, 99);
-  assert.equal((await first.phone.searchContacts("Test"))[0].name, "Test Contact");
-  assert.equal((await first.phone.searchNotifications("Test"))[0].app, "example");
+  assert.equal((await first.getDeviceStatus()).batteryPercent, 10);
+  assert.equal((await second.getDeviceStatus()).batteryPercent, 99);
+  assert.equal((await first.searchContacts("Test"))[0].name, "Test Contact");
+  assert.equal((await first.searchNotifications("Test"))[0].app, "example");
 });
 
 test("sends SMS sender and body filters and returns the full result", async t => {
-  const { MobilePhone, url } = await fixture(t);
-  const { phone, code } = MobilePhone.new();
-  const { socket } = await connect(url, { type: "pair", code });
+  const server = fixture(t);
+  const phone = MobilePhone.new(server);
+  const { socket } = await connect(await server.url, { type: "pair", code: phone.code });
   const frame = once(socket, "message");
   const messages = await phone.searchMessages({ title: " 010 ", desc: " Test%_ " });
   const [raw] = await frame;
@@ -81,9 +76,10 @@ test("sends SMS sender and body filters and returns the full result", async t =>
 });
 
 test("reconnects the same handle and revokes its credential on close", async t => {
-  const { MobilePhone, url } = await fixture(t);
-  const { phone, code } = MobilePhone.new();
-  const { socket, ready } = await connect(url, { type: "pair", code });
+  const server = fixture(t);
+  const phone = MobilePhone.new(server);
+  const url = await server.url;
+  const { socket, ready } = await connect(url, { type: "pair", code: phone.code });
   const closed = once(socket, "close");
   socket.close();
   await closed;
@@ -97,8 +93,28 @@ test("reconnects the same handle and revokes its credential on close", async t =
 });
 
 test("expires outstanding pairing codes", async t => {
-  const { MobilePhone, url } = await fixture(t, { pairingLifetimeMs: 15 });
-  const { phone, code } = MobilePhone.new();
+  const server = fixture(t, { pairingLifetimeMs: 15 });
+  const phone = MobilePhone.new(server);
   await assert.rejects(phone.waitUntilActive(), { code: "closed" });
-  assert.deepEqual((await connect(url, { type: "pair", code })).ready, { closed: 1008 });
+  assert.deepEqual((await connect(await server.url, { type: "pair", code: phone.code })).ready, { closed: 1008 });
+});
+
+test("cleans up phone handles if the listener cannot start", async t => {
+  const listening = fixture(t);
+  const occupiedPort = Number(new URL(await listening.url).port);
+  const server = fixture(t, { port: occupiedPort });
+  const phone = MobilePhone.new(server);
+  await assert.rejects(server.url, { code: "EADDRINUSE" });
+  await assert.rejects(phone.waitUntilActive(), { code: "closed" });
+  assert.throws(() => MobilePhone.new(server), { code: "closed" });
+  await server.close();
+});
+
+test("closes the server before it starts listening", async t => {
+  const server = fixture(t);
+  const phone = MobilePhone.new(server);
+  await server.close();
+  assert.equal(phone.state, "closed");
+  assert.throws(() => MobilePhone.new(server), { code: "closed" });
+  assert.throws(() => newMobilePhoneServer({ host: "0.0.0.0" }), /TLS/);
 });

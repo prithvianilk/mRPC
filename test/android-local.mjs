@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:https";
+import { connect, createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
-import { createPhoneServer } from "../dist/index.js";
+import { MobilePhone, newMobilePhoneServer } from "../dist/index.js";
 import { assertSmsSearch, seedSmsFixtures, smsBatchFilter } from "./android-sms-fixture.mjs";
 
 const { ADB, ANDROID_SERIAL, MRPC_E2E_DIR } = process.env;
@@ -17,20 +17,29 @@ const adbCommand = (args, timeout) => execFileSync(ADB, ["-s", ANDROID_SERIAL, .
 });
 const adb = (...args) => adbCommand(args, 25_000);
 const ca = readFileSync(`${MRPC_E2E_DIR}/res/raw/e2e_ca.pem`);
-const relay = createPhoneServer();
-const server = createServer({
-  key: readFileSync(`${MRPC_E2E_DIR}/server.key`),
-  cert: readFileSync(`${MRPC_E2E_DIR}/server.pem`)
+const server = newMobilePhoneServer({
+  tls: {
+    key: readFileSync(`${MRPC_E2E_DIR}/server.key`),
+    cert: readFileSync(`${MRPC_E2E_DIR}/server.pem`)
+  }
 });
+const url = new URL(await server.url);
+assert.equal(url.protocol, "wss:");
+
+// Forward the encrypted bytes unchanged so the test can simulate a dropped connection.
 let latestSocket;
-server.on("upgrade", (request, socket, head) => {
-  if (relay.handleUpgrade(request, socket, head)) latestSocket = socket;
-  else socket.destroy();
+const proxy = createServer(socket => {
+  latestSocket = socket;
+  const upstream = connect(Number(url.port), url.hostname);
+  socket.on("error", () => upstream.destroy());
+  socket.on("close", () => upstream.destroy());
+  upstream.on("error", () => socket.destroy());
+  upstream.on("close", () => socket.destroy());
+  socket.pipe(upstream).pipe(socket);
 });
-server.listen(0, "127.0.0.1");
-await once(server, "listening");
-const port = server.address().port;
-const url = `wss://127.0.0.1:${port}/phone`;
+proxy.listen(0, "127.0.0.1");
+await once(proxy, "listening");
+const port = proxy.address().port;
 console.log("Local HTTPS/WSS relay is listening.");
 
 const layoutFile = "/data/local/tmp/mrpc-window.xml";
@@ -97,7 +106,8 @@ async function rejected(auth) {
 }
 
 try {
-  const { phone, code } = relay.MobilePhone.new();
+  const phone = MobilePhone.new(server);
+  const { code } = phone;
   assert.equal(phone.state, "pending");
   adb("reverse", "tcp:" + port, "tcp:" + port);
   adb("shell", "am", "force-stop", "com.mrpc");
@@ -128,15 +138,17 @@ try {
   await tapControl("permission_allow_button");
   await waitForControl("connection_status", "Active");
   const pairedSocket = latestSocket;
-  assert.equal(pairedSocket?.encrypted, true, "Companion must pair over TLS");
+  assert.ok(pairedSocket, "Companion must connect through the proxy");
   const disconnected = once(pairedSocket, "close", { signal: AbortSignal.timeout(10_000) });
   pairedSocket.destroy();
   await disconnected;
+  const offlineDeadline = Date.now() + 1_500;
+  while (phone.state === "active" && Date.now() < offlineDeadline) await delay(25);
   assert.equal(phone.state, "offline");
   await phone.waitUntilActive({ timeoutMs: 15_000 });
   await waitForControl("connection_status", "Active");
   const reconnectedSocket = latestSocket;
-  assert.equal(reconnectedSocket?.encrypted, true);
+  assert.notEqual(reconnectedSocket, pairedSocket);
   console.log("The companion paired over WSS and reconnected to the same handle.");
   await rejected({ type: "pair", code });
   await rejected({ type: "resume", credential: "invalid" });
@@ -199,19 +211,20 @@ try {
     adb("shell", "wm", "dismiss-keyguard");
   }
   phone.close();
-  const restarted = relay.MobilePhone.new();
+  const restarted = MobilePhone.new(server);
   await fillControl("pairing_code", restarted.code);
   await tapControl("connect");
   await waitForControl("connection_status", "Active");
-  await restarted.phone.waitUntilActive();
-  assert.equal((await restarted.phone.searchMessages(smsBatchFilter)).length, 3);
+  await restarted.waitUntilActive();
+  assert.equal((await restarted.searchMessages(smsBatchFilter)).length, 3);
   console.log("Disconnect stayed offline through forced Doze. Local wake and a fresh pairing restored SMS access.");
-  restarted.phone.close();
+  restarted.close();
   await waitForControl("connection_status", rejectedStatus);
-  assert.equal(restarted.phone.state, "closed");
+  assert.equal(restarted.state, "closed");
   console.log("Android E2E passed: wrong code, valid pairing, reconnect, replay, invalid resume, battery, permission errors, contact query, SMS, notifications, revocation.");
 } finally {
-  relay.close();
-  server.close();
+  latestSocket?.destroy();
+  proxy.close();
+  await server.close();
   adb("reverse", "--remove", "tcp:" + port);
 }
