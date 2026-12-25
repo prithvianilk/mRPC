@@ -8,8 +8,8 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-const root = fileURLToPath(new URL("../../", import.meta.url));
-const androidTests = fileURLToPath(new URL("./android-local.js", import.meta.url));
+const root = fileURLToPath(new URL("../", import.meta.url));
+const androidTests = fileURLToPath(new URL("./android-local.ts", import.meta.url));
 const sdk = [
   process.env.ANDROID_HOME,
   process.env.ANDROID_SDK_ROOT,

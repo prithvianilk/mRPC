@@ -10,7 +10,7 @@ import { assertSmsSearch, seedSmsFixtures, smsBatchFilter } from "./android-sms-
 
 const { ADB, ANDROID_SERIAL, MRPC_E2E_DIR } = process.env;
 if (!ADB || !ANDROID_SERIAL || !/^emulator-\d+$/.test(ANDROID_SERIAL) || !MRPC_E2E_DIR) {
-  throw new Error("Run via npm run test:e2e:android");
+  throw new Error("Run via bun run test:e2e:android");
 }
 const adbCommand = (args: string[], timeout: number) => execFileSync(ADB, ["-s", ANDROID_SERIAL, ...args], {
   encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"]
