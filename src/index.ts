@@ -6,12 +6,12 @@ import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 
 export type PhoneState = "pending" | "active" | "offline" | "closed";
-export interface DeviceStatus { batteryPercent: number; charging: boolean }
-export interface ContactSummary { name: string; number: string }
-export interface MessageSummary { address: string; body: string; timestamp: number }
-export interface MessageFilters { title?: string; desc?: string }
-export interface NotificationSummary { app: string; title: string; text: string; timestamp: number }
-export interface SearchOptions { limit?: number }
+export type DeviceStatus = { batteryPercent: number; charging: boolean };
+export type ContactSummary = { name: string; number: string };
+export type MessageSummary = { address: string; body: string; timestamp: number };
+export type MessageFilters = { title?: string; desc?: string };
+export type NotificationSummary = { app: string; title: string; text: string; timestamp: number };
+export type SearchOptions = { limit?: number };
 type ErrorCode = "offline" | "timeout" | "closed" | "permission_required" | "unsupported" | "invalid_request" | "remote_error";
 
 export class PhoneError extends Error {
@@ -22,7 +22,8 @@ export class PhoneError extends Error {
 }
 
 export interface MobilePhone {
-  readonly state: PhoneState;
+  getCode(): string;
+  getState(): PhoneState;
   waitUntilActive(options?: { timeoutMs?: number }): Promise<void>;
   close(): void;
   getDeviceStatus(): Promise<DeviceStatus>;
@@ -31,25 +32,24 @@ export interface MobilePhone {
   searchNotifications(query: string, options?: SearchOptions): Promise<NotificationSummary[]>;
 }
 
-type PhoneWithCode = MobilePhone & { readonly code: string };
-interface RelayOptions { path?: string; pairingLifetimeMs?: number }
+type RelayOptions = { path?: string; pairingLifetimeMs?: number };
 
-export interface MobilePhoneServerOptions extends RelayOptions {
+export type MobilePhoneServerOptions = RelayOptions & {
   host?: string;
   port?: number;
   tls?: TlsOptions;
-}
+};
 
 const createPhone = Symbol("createPhone");
 
 export interface MobilePhoneServer {
-  readonly url: Promise<string>;
-  [createPhone](): PhoneWithCode;
+  getUrl(): Promise<string>;
+  [createPhone](): MobilePhone;
   close(): Promise<void>;
 }
 
 export const MobilePhone = {
-  new(server: MobilePhoneServer): PhoneWithCode {
+  new(server: MobilePhoneServer): MobilePhone {
     return server[createPhone]();
   }
 };
@@ -92,8 +92,8 @@ class PhoneSession implements MobilePhone {
     this.#code = code;
   }
 
-  get code(): string { return this.#code; }
-  get state(): PhoneState { return this.#state; }
+  getCode(): string { return this.#code; }
+  getState(): PhoneState { return this.#state; }
 
   attach(socket: WebSocket, credential?: string) {
     const previous = this.#socket;
@@ -210,7 +210,7 @@ export function createPhoneServer({ path = "/phone", pairingLifetimeMs = 120_000
   const resetAttempts = setInterval(() => attempts.clear(), 60_000);
   resetAttempts.unref();
 
-  function newPhone(): { phone: PhoneWithCode; code: string } {
+  function newPhone(): { phone: MobilePhone; code: string } {
     const code = randomBytes(12).toString("hex");
     let token: string | undefined;
     const phone = new PhoneSession(code, () => {
@@ -310,7 +310,7 @@ export function newMobilePhoneServer({
 
   let closing: Promise<void> | undefined;
   return {
-    url,
+    getUrl() { return url; },
     [createPhone]() { return relay.MobilePhone.new().phone; },
     close() {
       if (!closing) {

@@ -23,7 +23,7 @@ const server = newMobilePhoneServer({
     cert: readFileSync(`${MRPC_E2E_DIR}/server.pem`)
   }
 });
-const url = new URL(await server.url);
+const url = new URL(await server.getUrl());
 assert.equal(url.protocol, "wss:");
 
 // Forward the encrypted bytes unchanged so the test can simulate a dropped connection.
@@ -107,8 +107,8 @@ async function rejected(auth) {
 
 try {
   const phone = MobilePhone.new(server);
-  const { code } = phone;
-  assert.equal(phone.state, "pending");
+  const code = phone.getCode();
+  assert.equal(phone.getState(), "pending");
   adb("reverse", "tcp:" + port, "tcp:" + port);
   adb("shell", "am", "force-stop", "com.mrpc");
   adb("shell", "pm", "revoke", "com.mrpc", "android.permission.READ_CONTACTS");
@@ -126,7 +126,7 @@ try {
   await tapControl("connect");
   const rejectedStatus = "Password rejected. Get a new password.";
   await waitForControl("connection_status", rejectedStatus);
-  assert.equal(phone.state, "pending");
+  assert.equal(phone.getState(), "pending");
   console.log("The companion rejected the wrong code.");
   await fillControl("pairing_code", code);
   await tapControl("connect");
@@ -143,8 +143,8 @@ try {
   pairedSocket.destroy();
   await disconnected;
   const offlineDeadline = Date.now() + 1_500;
-  while (phone.state === "active" && Date.now() < offlineDeadline) await delay(25);
-  assert.equal(phone.state, "offline");
+  while (phone.getState() === "active" && Date.now() < offlineDeadline) await delay(25);
+  assert.equal(phone.getState(), "offline");
   await phone.waitUntilActive({ timeoutMs: 15_000 });
   await waitForControl("connection_status", "Active");
   const reconnectedSocket = latestSocket;
@@ -194,7 +194,7 @@ try {
   await userDisconnected;
   await waitForControl("connection_status", "Disconnected");
   await delay(2_500);
-  assert.equal(phone.state, "offline");
+  assert.equal(phone.getState(), "offline");
   assert.equal(latestSocket, lastUpgradeBeforeDisconnect, "Manual disconnect must stop automatic reconnection");
   await assert.rejects(phone.searchMessages(smsBatchFilter), { code: "offline" });
   adb("shell", "dumpsys", "battery", "unplug");
@@ -212,7 +212,7 @@ try {
   }
   phone.close();
   const restarted = MobilePhone.new(server);
-  await fillControl("pairing_code", restarted.code);
+  await fillControl("pairing_code", restarted.getCode());
   await tapControl("connect");
   await waitForControl("connection_status", "Active");
   await restarted.waitUntilActive();
@@ -220,7 +220,7 @@ try {
   console.log("Disconnect stayed offline through forced Doze. Local wake and a fresh pairing restored SMS access.");
   restarted.close();
   await waitForControl("connection_status", rejectedStatus);
-  assert.equal(restarted.state, "closed");
+  assert.equal(restarted.getState(), "closed");
   console.log("Android E2E passed: wrong code, valid pairing, reconnect, replay, invalid resume, battery, permission errors, contact query, SMS, notifications, revocation.");
 } finally {
   latestSocket?.destroy();
