@@ -23,7 +23,7 @@ const messages = await mobilePhone.searchMessages({ title: "HDFC", desc: "OTP" }
 
 By default the server listens on loopback on an available port. For a real phone, point a TLS-terminating proxy at that listener or configure the SDK with `newMobilePhoneServer({ host: "0.0.0.0", port: 8443, tls: { key, cert } })`. Give the phone the reachable WSS URL whose hostname matches the certificate. Call `await server.close()` to shut down the relay and all its sessions. Existing HTTPS hosts can still use `createPhoneServer()` with their own upgrade handler.
 
-Enter the URL in **Host** and the six-digit code from `mobilePhone.getCode()` in **Password**, then tap **Connect**. `await server.getUrl()` returns the listener's address. Use the public WSS URL for a physical phone when the listener binds to loopback or a wildcard address, or when a proxy supplies the public endpoint. A bare host uses WSS and defaults to `/phone`. The first successful redemption consumes the code. Android asks for any missing contacts and SMS permissions after pairing. Notification access is enabled separately in Android Settings. The companion retains its reconnect credential while the activity is running. Call `mobilePhone.getState()` for the current connection state and `mobilePhone.close()` to revoke its pairing. Restarting the relay clears all pairings. Closing the Android activity requires a new pairing.
+Enter the URL in **Host** and the six-digit code from `mobilePhone.getCode()` in **Password**, then tap **Connect**. `await server.getUrl()` returns the listener's address. Use the public WSS URL for a physical phone when the listener binds to loopback or a wildcard address, or when a proxy supplies the public endpoint. A bare host uses WSS and defaults to `/phone`. The first successful redemption consumes the code. Android asks for any missing contacts and SMS permissions after pairing. Notification access is enabled separately in Android Settings. The companion saves its reconnect credential with Android Keystore encryption. Call `mobilePhone.getState()` for the current connection state and `mobilePhone.close()` to revoke its pairing. Restarting the relay clears all pairings.
 
 `searchMessages({ title, desc })` returns up to 20 newest matching SMS as `{ address, body, timestamp }`. For SMS, `title` means sender address or sender ID and `desc` means message body. Supply either filter or both. When both are supplied, both must match. Filters use case-insensitive contains matching for ASCII and treat `%` and `_` literally. The response includes the full stored body. Search requires SMS access, which depends on the Android version, device, and installer policy. SDK 36.1 also documents a privileged permission for querying OTP-bearing SMS where that restriction applies. Update the relay library and APK together for the new search request format. [Android SMS permissions](https://developer.android.com/reference/android/Manifest.permission#READ_SMS) · [Android OTP permission](https://developer.android.com/reference/android/Manifest.permission#RECEIVE_SENSITIVE_NOTIFICATIONS)
 
@@ -31,7 +31,7 @@ Enter the URL in **Host** and the six-digit code from `mobilePhone.getCode()` in
 
 ## Android
 
-With JDK 17, Gradle 8.14.3, and Android SDK Platform 35 installed, run `gradle -p android :app:assembleDebug`. The development APK is at `android/app/build/outputs/apk/debug/app-debug.apk`. The companion requires Android 8.1 or later and runs while its activity remains alive. Release builds require WSS.
+With JDK 17, Gradle 8.14.3, and Android SDK Platform 35 installed, run `gradle -p android :app:assembleDebug`. The development APK is at `android/app/build/outputs/apk/debug/app-debug.apk`. The companion requires Android 8.1 or later. Release builds require WSS.
 
 The Android pairing screen uses Instrument Serif, Inter, and the supplied [Superdesign landscape clip](https://designerstephen.github.io/public-assets/videos/serene-art-hero.mp4). The clip is bundled for offline playback and pauses when the app leaves the foreground. When system animations are disabled, the screen shows a still frame.
 
@@ -47,10 +47,87 @@ The test starts the companion activity, drives the Host and masked Password form
 
 Set `ANDROID_VIDEO=artifacts/android-e2e.mp4` on the test command to record the emulator screen. The runner attempts to save the silent MP4 before teardown even if an assertion fails. Android caps a recording at three minutes. Configure the CI artifact upload to run on both success and failure.
 
-## Idle and wake
+## Background connection and recovery
 
-The companion currently connects when the user pairs it. **Disconnect** closes its socket and stops reconnect attempts. A connected companion still sends WebSocket keepalives. The current app has no remote wake channel.
+Pairing starts an Android foreground service by default. Allow mRPC
+notifications to pair. The ongoing notification shows the connection status
+and offers **Disconnect**, which ends the session, clears the saved pairing,
+and cancels retries. The app keeps its socket open when you leave the screen.
 
-For on-demand wake, keep the app socket closed while idle. The relay can enqueue one search with a short expiry and use Firebase Cloud Messaging to prompt the user to reconnect. If the user opens the prompt, the companion authenticates over WSS, completes the pending search, then disconnects. The push needs only an opaque request ID. Search terms, pairing credentials, and SMS data stay on the authenticated connection. To survive ordinary process death, the companion would need to store its reconnect credential securely on the device. Relay state can still stay in memory for v0.
+The socket sends a keepalive every 60 seconds. After a connection loss, retries
+back off from two seconds to five minutes. With no default network, the
+companion waits for Android to report connectivity. It takes no app-managed
+wake lock and does not poll phone data. Proxies must allow idle connections
+longer than the keepalive interval.
 
-The unattended variant would require testing live push delivery and bounded background work during Doze. Android push depends on network connectivity, device state, and Google Play Services. Force-stop prevents normal background activation until the user reopens the app. The battery target is zero connector polling, keepalives, and wake locks while idle. Measuring actual battery drain requires a physical device. [Android Doze](https://developer.android.com/training/monitoring-device-state/doze-standby) · [Android stopped state](https://developer.android.com/about/versions/15/behavior-changes-all#stopped-state) · [FCM Android priority](https://firebase.google.com/docs/cloud-messaging/android-message-priority)
+If the relay has Firebase enabled and Android kills the app, a subsequent
+request to the offline phone can send a high-priority FCM wake. Concurrent
+requests share that push and wait up to 30 seconds for authenticated WSS
+reconnection. If Android permits the foreground-service start, the companion
+restores the ongoing notification and connection. Requests already in flight
+when a socket drops fail and are never automatically replayed.
+
+**Delivery is best effort.** Doze, loss of network, notification settings, OEM
+restrictions, and FCM priority downgrades can delay or block recovery. Android
+can deny a foreground service started from the background. After Settings
+**Force stop**, reopen mRPC manually. A saved pairing can reconnect when the
+app opens if the relay still recognizes it. There is no automatic boot
+startup. The [Android foreground-service rules](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)
+and [Doze guidance](https://developer.android.com/training/monitoring-device-state/doze-standby)
+describe these restrictions. The [specialUse foreground service](https://developer.android.com/develop/background-work/services/fgs/service-types#special-use)
+needs review for Google Play distribution.
+
+## Firebase recovery setup
+
+For live delivery, register Android package `com.prithvianilk.mrpc` in your Firebase project,
+put its configuration at `android/app/google-services.json`, and build with
+`gradle -p android :app:assembleFirebaseDebug`. The APK is under
+`android/app/build/outputs/apk/firebase/debug/`. Enable the FCM HTTP v1 API and
+give the relay a Google OAuth access-token provider authorized to send FCM
+messages in this project.
+
+```ts
+import { createGoogleMetadataTokenProvider, newMobilePhoneServer } from "mrpc";
+
+const server = newMobilePhoneServer({
+  fcm: {
+    projectId: "your-firebase-project-id",
+    tokenProvider: createGoogleMetadataTokenProvider(),
+    onWakeFailure: ({ kind }) => console.warn("FCM wake failed", kind)
+  }
+});
+await server.getUrl();
+```
+
+The example uses the service account attached to a Compute Engine VM through
+the metadata server. It uses Node's built-in fetch and does not discover local
+ADC or load any credential files. Use a dedicated sender authorized for
+`cloudmessaging.messages.create` on the target Firebase project and configure
+the VM with an OAuth scope accepted by FCM. Keep optional quota-project
+authorization limited to deployments that need it.
+
+For local federation or another renewable identity, pass your own
+`tokenProvider(signal)` that honors the abort signal and returns
+`{ accessToken, expiresAt }`, with expiry in Unix milliseconds. Adapters can
+use an official Google auth library when it is available in the host project.
+Keep credentials outside the repo and do not log provider errors verbatim.
+The relay acquires a token before it starts listening, caches it in memory,
+and shares one renewal across concurrent sends. Renewal occurs on demand
+before expiry, with a buffer of up to one minute. A 401 invalidates the cached
+token for a future wake without replaying the current push. A configured
+relay without a usable identity fails startup. Plain WSS still works when FCM
+is omitted. `sendWake` remains available for a custom transport or test fixture.
+
+Firebase receives the target registration token and a generic wake message.
+Commands and results travel through WSS. The Android reconnect credential is
+stored using Android Keystore encryption. The relay holds pairings in memory,
+so restarting it requires a new pairing. If token rotation leaves the phone
+unreachable, reopen the companion to register the new token.
+
+Run `bun run test:e2e:android` to test with the loopback FCM HTTP v1 mock.
+The test uses a permission-protected receiver in the emulator APK and injects
+Android's temporary background-start allowance. It verifies the SDK's push
+request, a background wake after process death, the access notification,
+authenticated reconnection, SMS results, an ongoing foreground connection, and
+manual recovery after force-stop. Production FCM delivery, Doze behavior and
+battery consumption require a real device and Firebase project.

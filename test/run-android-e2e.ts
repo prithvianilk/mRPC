@@ -59,7 +59,9 @@ function prepareTls() {
   mkdirSync(join(work, "res/raw"), { recursive: true });
   mkdirSync(join(work, "res/xml"), { recursive: true });
   writeFileSync(join(work, "AndroidManifest.xml"), `<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:networkSecurityConfig="@xml/e2e_network_security"/>
+    <application android:networkSecurityConfig="@xml/e2e_network_security">
+      <receiver android:name=".MockWakeReceiver" android:exported="true" android:permission="android.permission.DUMP"/>
+    </application>
   </manifest>`);
   writeFileSync(join(work, "res/xml/e2e_network_security.xml"), `<network-security-config>
     <domain-config cleartextTrafficPermitted="false">
