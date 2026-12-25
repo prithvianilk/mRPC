@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type RequestListener } from "node:http";
 import { createServer as createHttpsServer, type ServerOptions as TlsOptions } from "node:https";
 import type { AddressInfo, Socket } from "node:net";
@@ -211,12 +211,15 @@ export function createPhoneServer({ path = "/phone", pairingLifetimeMs = 120_000
   resetAttempts.unref();
 
   function newPhone(): { phone: MobilePhone; code: string } {
-    const code = randomBytes(12).toString("hex");
+    let code: string;
+    do {
+      code = randomInt(1_000_000).toString().padStart(6, "0");
+    } while (codes.has(code));
     let token: string | undefined;
     const phone = new PhoneSession(code, () => {
       clearTimeout(expiry);
-      codes.delete(code);
       if (token) sessions.delete(token);
+      else codes.delete(code);
     });
     const expiry = setTimeout(() => phone.close(), pairingLifetimeMs);
     expiry.unref();
@@ -253,7 +256,7 @@ export function createPhoneServer({ path = "/phone", pairingLifetimeMs = 120_000
             const ip = request.socket.remoteAddress ?? "";
             const count = (attempts.get(ip) ?? 0) + 1;
             attempts.set(ip, count);
-            const pairing = count <= 15 ? codes.get(frame.code.trim().toLowerCase()) : undefined;
+            const pairing = count <= 15 ? codes.get(frame.code.trim()) : undefined;
             if (pairing && pairing.expiresAt > Date.now()) {
               pairing.phone.attach(ws, pairing.redeem());
               return;

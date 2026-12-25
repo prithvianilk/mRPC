@@ -52,6 +52,9 @@ test("rejects invalid auth, consumes codes once, and isolates phone handles", as
   assert.match(url, /^ws:\/\/127\.0\.0\.1:\d+\/phone$/);
   assert.equal(first.getState(), "pending");
   await assert.rejects(first.getDeviceStatus(), { code: "offline" });
+  assert.match(first.getCode(), /^[0-9]{6}$/);
+  assert.match(second.getCode(), /^[0-9]{6}$/);
+  assert.notEqual(first.getCode(), second.getCode());
   assert.deepEqual((await connect(url, { type: "pair", code: "wrong" })).ready, { closed: 1008 });
   assert.deepEqual((await connect(url, { type: "resume", credential: "wrong" })).ready, { closed: 1008 });
   const active = first.waitUntilActive();
