@@ -51,14 +51,16 @@ const uiNode = (xml: string, id: string) => xml.match(/<node\b[^>]*>/g)?.find(no
   (id === "permission_allow_button" && node.includes(`.permissioncontroller:id/${id}"`)));
 
 async function waitForControl(id: string, expectedText?: string) {
-  const expires = Date.now() + 25_000;
+  const expires = Date.now() + 60_000;
+  let snapshotFailures = 0;
   let observedControls: string[] = [];
   do {
     let xml;
     try {
-      xml = adbCommand(["shell", `rm -f ${layoutFile}; uiautomator dump ${layoutFile} >/dev/null && cat ${layoutFile}`], 7_000);
+      xml = adbCommand(["shell", `rm -f ${layoutFile}; timeout 20 uiautomator dump ${layoutFile} >/dev/null && cat ${layoutFile}`], 25_000);
     } catch {
-      // UI Automator can fail while Android is in the middle of a window transition.
+      // UI Automator waits for an idle accessibility event stream before taking a snapshot.
+      snapshotFailures++;
       await delay(300);
       continue;
     }
@@ -73,7 +75,7 @@ async function waitForControl(id: string, expectedText?: string) {
     const activity = adbCommand(["shell", "dumpsys", "activity", "activities"], 3_000);
     foreground = activity.match(/(?:topResumedActivity|mResumedActivity)=[^\n]*?\bu\d+\s+(\S+)/)?.[1] ?? foreground;
   } catch {}
-  throw new Error(`Timed out waiting for ${id} (foreground: ${foreground}; app controls: ${observedControls.join(", ") || "none"})`);
+  throw new Error(`Timed out waiting for ${id} (foreground: ${foreground}; app controls: ${observedControls.join(", ") || "none"}; failed snapshots: ${snapshotFailures})`);
 }
 
 function tapNode(id: string, node: string) {
