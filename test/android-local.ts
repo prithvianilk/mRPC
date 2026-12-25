@@ -18,6 +18,7 @@ const adbCommand = (args: string[], timeout: number) => execFileSync(ADB, ["-s",
 const adb = (...args: string[]) => adbCommand(args, 25_000);
 const ca = readFileSync(`${MRPC_E2E_DIR}/res/raw/e2e_ca.pem`);
 const server = newMobilePhoneServer({
+  pairingLifetimeMs: 5 * 60_000,
   tls: {
     key: readFileSync(`${MRPC_E2E_DIR}/server.key`),
     cert: readFileSync(`${MRPC_E2E_DIR}/server.pem`)
@@ -50,14 +51,16 @@ const uiNode = (xml: string, id: string) => xml.match(/<node\b[^>]*>/g)?.find(no
   (id === "permission_allow_button" && node.includes(`.permissioncontroller:id/${id}"`)));
 
 async function waitForControl(id: string, expectedText?: string) {
-  const expires = Date.now() + 25_000;
+  const expires = Date.now() + 60_000;
+  let snapshotFailures = 0;
   let observedControls: string[] = [];
   do {
     let xml;
     try {
-      xml = adbCommand(["shell", `rm -f ${layoutFile}; uiautomator dump ${layoutFile} >/dev/null && cat ${layoutFile}`], 7_000);
+      xml = adbCommand(["shell", `rm -f ${layoutFile}; timeout 20 uiautomator dump ${layoutFile} >/dev/null && cat ${layoutFile}`], 25_000);
     } catch {
-      // UI Automator can fail while Android is in the middle of a window transition.
+      // UI Automator waits for an idle accessibility event stream before taking a snapshot.
+      snapshotFailures++;
       await delay(300);
       continue;
     }
@@ -72,11 +75,10 @@ async function waitForControl(id: string, expectedText?: string) {
     const activity = adbCommand(["shell", "dumpsys", "activity", "activities"], 3_000);
     foreground = activity.match(/(?:topResumedActivity|mResumedActivity)=[^\n]*?\bu\d+\s+(\S+)/)?.[1] ?? foreground;
   } catch {}
-  throw new Error(`Timed out waiting for ${id} (foreground: ${foreground}; app controls: ${observedControls.join(", ") || "none"})`);
+  throw new Error(`Timed out waiting for ${id} (foreground: ${foreground}; app controls: ${observedControls.join(", ") || "none"}; failed snapshots: ${snapshotFailures})`);
 }
 
-async function tapControl(id: string) {
-  const node = await waitForControl(id);
+function tapNode(id: string, node: string) {
   const bounds = node.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]/);
   assert.ok(bounds, `No bounds for ${id}`);
   const [, left, top, right, bottom] = bounds.map(Number);
@@ -84,14 +86,37 @@ async function tapControl(id: string) {
   adb("shell", "input", "tap", String(Math.floor((left + right) / 2)), String(Math.floor((top + bottom) / 2)));
 }
 
-async function fillControl(id: string, value: string) {
-  await tapControl(id);
+async function tapControl(id: string) {
+  tapNode(id, await waitForControl(id));
+}
+
+async function focusControl(id: string) {
+  let node = await waitForControl(id);
+  for (let attempt = 0; attempt < 3 && !node.includes(' focused="true"'); attempt++) {
+    tapNode(id, node);
+    node = await waitForControl(id);
+  }
+  assert.ok(node.includes(' focused="true"'), `Could not focus ${id}`);
+}
+
+async function fillControl(id: "relay_url" | "pairing_code", value: string) {
+  await focusControl(id);
   adb("shell", "input", "text", value);
   if (id === "pairing_code") {
     assert.match(await waitForControl(id), /password="true"/, "Password must be masked");
-  } else {
-    await waitForControl(id, value);
+    return;
   }
+
+  // The emulator may drop key events while opening the keyboard. Only append a missing suffix.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const node = await waitForControl(id);
+    const entered = node.match(/\btext="([^"]*)"/)?.[1];
+    if (entered === value) return;
+    if (!entered || !value.startsWith(entered)) break;
+    await focusControl(id);
+    adb("shell", "input", "text", value.slice(entered.length));
+  }
+  await waitForControl(id, value);
 }
 
 async function rejected(auth: { type: "pair"; code: string } | { type: "resume"; credential: string }) {
@@ -115,7 +140,6 @@ try {
   adb("shell", "am", "force-stop", "com.mrpc");
   adb("shell", "pm", "revoke", "com.mrpc", "android.permission.READ_CONTACTS");
   adb("shell", "pm", "revoke", "com.mrpc", "android.permission.READ_SMS");
-  seedSmsFixtures(adb);
   adb("shell", "cmd", "notification", "disallow_listener", "com.mrpc/.PhoneNotifications");
   const launch = adb("shell", "am", "start", "-W", "-n", "com.mrpc/.MainActivity");
   assert.match(launch, /^Status:\s+ok\s*$/m, "Android could not launch the companion activity");
@@ -174,6 +198,7 @@ try {
     "--bind", "data1:s:+15550100001");
   assert.ok((await phone.searchContacts("RemoteContactFixture"))
     .some(contact => contact.name === "RemoteContactFixture" && contact.number === "+15550100001"));
+  seedSmsFixtures(adb);
   await assertSmsSearch(phone);
   adb("shell", "cmd", "notification", "allow_listener", "com.mrpc/.PhoneNotifications");
   adb("shell", "cmd", "notification", "post", "-t", "RemoteNotificationFixture", "remote-test", "FixtureBody");

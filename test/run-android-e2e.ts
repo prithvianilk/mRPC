@@ -112,15 +112,16 @@ async function waitForBoot(emulator: ChildProcess, serial: string) {
 }
 
 async function runAndroidTests(serial: string, adb: (...args: string[]) => void) {
-  const test = () => run(process.execPath, [androidTests], { stdio: "inherit", timeout: 240_000 });
+  const testTimeoutSeconds = 10 * 60;
+  const test = () => run(process.execPath, [androidTests], { stdio: "inherit", timeout: testTimeoutSeconds * 1_000 });
   if (!env.ANDROID_VIDEO) return test();
 
   const output = resolve(root, env.ANDROID_VIDEO);
   mkdirSync(dirname(output), { recursive: true });
-  const deviceVideo = "/sdcard/mrpc-e2e.mp4";
+  const deviceVideo = "/data/local/tmp/mrpc-e2e.mp4";
   const devicePid = "/data/local/tmp/mrpc-screenrecord.pid";
   const recorder = spawn(adbTool, ["-s", serial, "shell",
-    `echo $$ > ${devicePid} && exec screenrecord --bit-rate 1500000 --time-limit 180 ${deviceVideo}`], {
+    `echo $$ > ${devicePid} && exec screenrecord --bit-rate 1500000 --time-limit ${testTimeoutSeconds} ${deviceVideo}`], {
     cwd: root, env, stdio: ["ignore", "ignore", "inherit"]
   });
   const closed = once(recorder, "close");
@@ -158,6 +159,12 @@ try {
   mkdirSync(avdHome);
   const avdName = "mrpc-e2e";
   run(avdManager, ["create", "avd", "--name", avdName, "--package", image], { input: "no\n" });
+  const onGitHub = env.GITHUB_ACTIONS === "true";
+  if (onGitHub) {
+    const config = join(avdHome, `${avdName}.avd/config.ini`);
+    const avdSettings = readFileSync(config, "utf8").replace(/^hw\.keyboard=.*$/m, "").trimEnd();
+    writeFileSync(config, `${avdSettings}\nhw.keyboard=yes\n`);
+  }
   const port = await emulatorPort();
   const serial = `emulator-${port}`;
   env.ANDROID_SERIAL = serial;
@@ -181,6 +188,15 @@ try {
     emulatorExited.then(() => { throw new Error("Android emulator exited before it was ready."); })
   ]);
   const adb = (...args: string[]) => run(adbTool, ["-s", serial, ...args], { stdio: "inherit", timeout: 60_000 });
+  // Avoid competing with test input and screen recording on the hosted software renderer.
+  if (onGitHub) {
+    // The inbox belongs to TelephonyProvider. Keep the separate Messages UI from preempting the test.
+    adb("shell", "am", "force-stop", "com.google.android.apps.messaging");
+    adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "0");
+    for (const setting of ["window_animation_scale", "transition_animation_scale", "animator_duration_scale"]) {
+      adb("shell", "settings", "put", "global", setting, "0");
+    }
+  }
   adb("shell", "input", "keyevent", "KEYCODE_WAKEUP");
   adb("shell", "wm", "dismiss-keyguard");
   adb("shell", "svc", "power", "stayon", "true");

@@ -1,0 +1,59 @@
+name: Android E2E
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - name: Free disk space for emulator userdata
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/.ghcup
+          df -h /tmp
+      - name: Install Android SDK components
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
+            emulator platform-tools 'platforms;android-35' 'build-tools;35.0.0' \
+            'system-images;android-35;google_apis;x86_64'
+      - name: Enable emulator acceleration
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod 0660 /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+      - name: Install dependencies
+        run: npm ci
+      - name: Run Android E2E
+        run: npm run test:e2e:android
+        env:
+          ANDROID_VIDEO: artifacts/android-e2e.mp4
+      - name: Upload emulator recording
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-e2e-video
+          path: artifacts/android-e2e.mp4
+          if-no-files-found: ignore
