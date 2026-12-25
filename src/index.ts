@@ -47,9 +47,14 @@ export type FcmWakeOptions = {
 };
 
 export class FcmSendError extends PhoneError {
-  constructor(public readonly httpStatus: number) {
+  readonly #httpStatus: number;
+
+  constructor(httpStatus: number) {
     super("offline");
+    this.#httpStatus = httpStatus;
   }
+
+  getHttpStatus(): number { return this.#httpStatus; }
 }
 
 export function createFcmWakeSender({
@@ -99,8 +104,9 @@ function configureRelayFcm(options: RelayFcmOptions) {
       } catch (error) {
         let failure: WakeFailure;
         if (error instanceof FcmSendError) {
-          if (error.httpStatus === 401) tokens.invalidate();
-          failure = { kind: "fcm", httpStatus: error.httpStatus };
+          const httpStatus = error.getHttpStatus();
+          if (httpStatus === 401) tokens.invalidate();
+          failure = { kind: "fcm", httpStatus };
         } else {
           failure = { kind: error instanceof GoogleIdentityError ? "identity" : "transport" };
         }

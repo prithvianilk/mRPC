@@ -186,7 +186,7 @@ test("sends a quota-project wake and exposes only the HTTP rejection status", as
   });
   status = 403;
   await assert.rejects(send("synthetic-device"), error =>
-    error instanceof FcmSendError && error.httpStatus === 403 && error.message === "offline");
+    error instanceof FcmSendError && error.getHttpStatus() === 403 && error.message === "offline");
 });
 
 
