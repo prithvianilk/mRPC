@@ -75,8 +75,7 @@ async function waitForControl(id: string, expectedText?: string) {
   throw new Error(`Timed out waiting for ${id} (foreground: ${foreground}; app controls: ${observedControls.join(", ") || "none"})`);
 }
 
-async function tapControl(id: string) {
-  const node = await waitForControl(id);
+function tapNode(id: string, node: string) {
   const bounds = node.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]/);
   assert.ok(bounds, `No bounds for ${id}`);
   const [, left, top, right, bottom] = bounds.map(Number);
@@ -84,14 +83,37 @@ async function tapControl(id: string) {
   adb("shell", "input", "tap", String(Math.floor((left + right) / 2)), String(Math.floor((top + bottom) / 2)));
 }
 
-async function fillControl(id: string, value: string) {
-  await tapControl(id);
+async function tapControl(id: string) {
+  tapNode(id, await waitForControl(id));
+}
+
+async function focusControl(id: string) {
+  let node = await waitForControl(id);
+  for (let attempt = 0; attempt < 3 && !node.includes(' focused="true"'); attempt++) {
+    tapNode(id, node);
+    node = await waitForControl(id);
+  }
+  assert.ok(node.includes(' focused="true"'), `Could not focus ${id}`);
+}
+
+async function fillControl(id: "relay_url" | "pairing_code", value: string) {
+  await focusControl(id);
   adb("shell", "input", "text", value);
   if (id === "pairing_code") {
     assert.match(await waitForControl(id), /password="true"/, "Password must be masked");
-  } else {
-    await waitForControl(id, value);
+    return;
   }
+
+  // The emulator may drop key events while opening the keyboard. Only append a missing suffix.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const node = await waitForControl(id);
+    const entered = node.match(/\btext="([^"]*)"/)?.[1];
+    if (entered === value) return;
+    if (!entered || !value.startsWith(entered)) break;
+    await focusControl(id);
+    adb("shell", "input", "text", value.slice(entered.length));
+  }
+  await waitForControl(id, value);
 }
 
 async function rejected(auth: { type: "pair"; code: string } | { type: "resume"; credential: string }) {
