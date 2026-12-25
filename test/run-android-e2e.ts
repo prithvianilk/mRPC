@@ -159,6 +159,12 @@ try {
   mkdirSync(avdHome);
   const avdName = "mrpc-e2e";
   run(avdManager, ["create", "avd", "--name", avdName, "--package", image], { input: "no\n" });
+  const onGitHub = env.GITHUB_ACTIONS === "true";
+  if (onGitHub) {
+    const config = join(avdHome, `${avdName}.avd/config.ini`);
+    const avdSettings = readFileSync(config, "utf8").replace(/^hw\.keyboard=.*$/m, "").trimEnd();
+    writeFileSync(config, `${avdSettings}\nhw.keyboard=yes\n`);
+  }
   const port = await emulatorPort();
   const serial = `emulator-${port}`;
   env.ANDROID_SERIAL = serial;
@@ -182,6 +188,11 @@ try {
     emulatorExited.then(() => { throw new Error("Android emulator exited before it was ready."); })
   ]);
   const adb = (...args: string[]) => run(adbTool, ["-s", serial, ...args], { stdio: "inherit", timeout: 60_000 });
+  // Avoid competing with test input and screen recording on the hosted software renderer.
+  if (onGitHub) {
+    adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "0");
+    adb("shell", "settings", "put", "global", "animator_duration_scale", "0");
+  }
   adb("shell", "input", "keyevent", "KEYCODE_WAKEUP");
   adb("shell", "wm", "dismiss-keyguard");
   adb("shell", "svc", "power", "stayon", "true");
