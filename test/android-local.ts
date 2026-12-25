@@ -101,12 +101,27 @@ async function focusControl(id: string) {
 
 async function fillControl(id: "relay_url" | "pairing_code", value: string) {
   await focusControl(id);
-  adb("shell", "input", "text", value);
   if (id === "pairing_code") {
-    assert.match(await waitForControl(id), /password="true"/, "Password must be masked");
-    return;
+    // Short input batches are more reliable when Android is settling after wake.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      for (let offset = 0; offset < value.length; offset += 6) {
+        adb("shell", "input", "text", value.slice(offset, offset + 6));
+      }
+      const node = await waitForControl(id);
+      assert.ok(node.includes(' password="true"'), "Password must be masked");
+      const entered = node.match(/\btext="([^"]*)"/)?.[1];
+      if (entered?.length === value.length) return;
+      if (attempt === 2) break;
+
+      await focusControl(id);
+      adb("shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A");
+      adb("shell", "input", "keyevent", "KEYCODE_DEL");
+      await waitForControl(id, "Password");
+    }
+    throw new Error("The emulator did not enter the complete password.");
   }
 
+  adb("shell", "input", "text", value);
   // The emulator may drop key events while opening the keyboard. Only append a missing suffix.
   for (let attempt = 0; attempt < 2; attempt++) {
     const node = await waitForControl(id);
@@ -240,6 +255,8 @@ try {
   }
   phone.close();
   const restarted = MobilePhone.new(server);
+  await waitForControl("connection_status", "Disconnected");
+  console.log("The Android companion is ready to pair again after Doze.");
   await fillControl("pairing_code", restarted.getCode());
   await tapControl("connect");
   await waitForControl("connection_status", "Active");
