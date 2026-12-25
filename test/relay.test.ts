@@ -1,37 +1,40 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { connect as connectTcp } from "node:net";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
-import { MobilePhone, newMobilePhoneServer } from "../dist/index.js";
+import { MobilePhone, newMobilePhoneServer, type MessageFilters, type MessageSummary, type MobilePhoneServerOptions } from "mrpc";
 
-const smsFixture = { address: "+15550100001", body: "Test%_ " + "long ".repeat(250) + "message", timestamp: 1 };
+const smsFixture: MessageSummary = { address: "+15550100001", body: "Test%_ " + "long ".repeat(250) + "message", timestamp: 1 };
 
-function fixture(t, options) {
+function fixture(t: TestContext, options?: MobilePhoneServerOptions) {
   const server = newMobilePhoneServer(options);
   t.after(() => server.close());
   return server;
 }
 
-async function connect(url, auth, batteryPercent = 73) {
+type AuthFrame = { type: "pair"; code: string } | { type: "resume"; credential: string };
+type AuthResponse = { type: "ready"; credential: string } | { closed: number };
+
+async function connect(url: string, auth: AuthFrame, batteryPercent = 73) {
   const socket = new WebSocket(url);
-  const result = Promise.race([
-    once(socket, "message").then(([raw]) => JSON.parse(raw)),
-    once(socket, "close").then(([code]) => ({ closed: code }))
+  const result = Promise.race<AuthResponse>([
+    once(socket, "message").then(([raw]) => JSON.parse(String(raw)) as AuthResponse),
+    once(socket, "close").then(([code]) => ({ closed: Number(code) }))
   ]);
   await once(socket, "open");
   socket.send(JSON.stringify(auth));
   const ready = await result;
-  if (!ready.closed) {
+  if (!("closed" in ready)) {
     socket.on("message", raw => {
-      const request = JSON.parse(raw);
       const values = {
         "device.status": { batteryPercent, charging: true },
         "contacts.search": [{ name: "Test Contact", number: "+15550100001" }],
         "messages.search": [smsFixture],
         "notifications.search": [{ app: "example", title: "Test", text: "Fixture", timestamp: 1 }]
       };
+      const request = JSON.parse(raw.toString()) as { id: string; operation: keyof typeof values };
       socket.send(JSON.stringify({ type: "result", id: request.id, ok: true, value: values[request.operation] }));
     });
   }
@@ -70,13 +73,14 @@ test("sends SMS sender and body filters and returns the full result", async t =>
   const frame = once(socket, "message");
   const messages = await phone.searchMessages({ title: " 010 ", desc: " Test%_ " });
   const [raw] = await frame;
-  const { operation, params } = JSON.parse(raw);
+  const { operation, params } = JSON.parse(String(raw)) as { operation: string; params: unknown };
   assert.equal(operation, "messages.search");
   assert.deepEqual(params, { title: "010", desc: "Test%_" });
   assert.deepEqual(messages, [smsFixture]);
 
   for (const filters of [undefined, "Test", {}, { desc: " " }, { title: 123 }, { desc: "x".repeat(201) }]) {
-    await assert.rejects(phone.searchMessages(filters), { code: "invalid_request" });
+    // JavaScript callers can pass malformed filters despite the TypeScript API.
+    await assert.rejects(phone.searchMessages(filters as MessageFilters), { code: "invalid_request" });
   }
 });
 
@@ -85,11 +89,13 @@ test("reconnects the same handle and revokes its credential on close", async t =
   const phone = MobilePhone.new(server);
   const url = await server.getUrl();
   const { socket, ready } = await connect(url, { type: "pair", code: phone.getCode() });
+  assert.ok("credential" in ready);
   const closed = once(socket, "close");
   socket.close();
   await closed;
   await assert.rejects(phone.getDeviceStatus(), { code: "offline" });
   const resumed = await connect(url, { type: "resume", credential: ready.credential });
+  assert.ok("type" in resumed.ready);
   assert.equal(resumed.ready.type, "ready");
   assert.equal(phone.getState(), "active");
   phone.close();
@@ -125,7 +131,7 @@ test("closes the server before it starts listening", async t => {
 });
 
 test("shuts down while clients are still sending headers or negotiating TLS", async t => {
-  for (const [scheme, tls] of [["HTTP", undefined], ["HTTPS", {}]]) {
+  for (const [scheme, tls] of [["HTTP", undefined], ["HTTPS", {}]] as const) {
     await t.test(scheme, async subtest => {
       const server = fixture(subtest, { tls });
       const { hostname, port } = new URL(await server.getUrl());

@@ -2,20 +2,20 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
-import { connect, createServer } from "node:net";
+import { connect, createServer, type Socket } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
-import { MobilePhone, newMobilePhoneServer } from "../dist/index.js";
-import { assertSmsSearch, seedSmsFixtures, smsBatchFilter } from "./android-sms-fixture.mjs";
+import { MobilePhone, newMobilePhoneServer, PhoneError, type NotificationSummary } from "mrpc";
+import { assertSmsSearch, seedSmsFixtures, smsBatchFilter } from "./android-sms-fixture.js";
 
 const { ADB, ANDROID_SERIAL, MRPC_E2E_DIR } = process.env;
-if (!ADB || !/^emulator-\d+$/.test(ANDROID_SERIAL ?? "") || !MRPC_E2E_DIR) {
-  throw new Error("Run via node test/run-android-e2e.mjs");
+if (!ADB || !ANDROID_SERIAL || !/^emulator-\d+$/.test(ANDROID_SERIAL) || !MRPC_E2E_DIR) {
+  throw new Error("Run via npm run test:e2e:android");
 }
-const adbCommand = (args, timeout) => execFileSync(ADB, ["-s", ANDROID_SERIAL, ...args], {
+const adbCommand = (args: string[], timeout: number) => execFileSync(ADB, ["-s", ANDROID_SERIAL, ...args], {
   encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"]
 });
-const adb = (...args) => adbCommand(args, 25_000);
+const adb = (...args: string[]) => adbCommand(args, 25_000);
 const ca = readFileSync(`${MRPC_E2E_DIR}/res/raw/e2e_ca.pem`);
 const server = newMobilePhoneServer({
   tls: {
@@ -27,7 +27,7 @@ const url = new URL(await server.getUrl());
 assert.equal(url.protocol, "wss:");
 
 // Forward the encrypted bytes unchanged so the test can simulate a dropped connection.
-let latestSocket;
+let latestSocket: Socket | undefined;
 const proxy = createServer(socket => {
   latestSocket = socket;
   const upstream = connect(Number(url.port), url.hostname);
@@ -39,17 +39,19 @@ const proxy = createServer(socket => {
 });
 proxy.listen(0, "127.0.0.1");
 await once(proxy, "listening");
-const port = proxy.address().port;
+const proxyAddress = proxy.address();
+assert.ok(proxyAddress && typeof proxyAddress === "object", "Proxy must listen on a TCP port");
+const port = proxyAddress.port;
 console.log("Local HTTPS/WSS relay is listening.");
 
 const layoutFile = "/data/local/tmp/mrpc-window.xml";
-const uiNode = (xml, id) => xml.match(/<node\b[^>]*>/g)?.find(node =>
+const uiNode = (xml: string, id: string) => xml.match(/<node\b[^>]*>/g)?.find(node =>
   node.includes(`resource-id="com.mrpc:id/${id}"`) ||
   (id === "permission_allow_button" && node.includes(`.permissioncontroller:id/${id}"`)));
 
-async function waitForControl(id, expectedText) {
+async function waitForControl(id: string, expectedText?: string) {
   const expires = Date.now() + 25_000;
-  let observedControls = [];
+  let observedControls: string[] = [];
   do {
     let xml;
     try {
@@ -73,7 +75,7 @@ async function waitForControl(id, expectedText) {
   throw new Error(`Timed out waiting for ${id} (foreground: ${foreground}; app controls: ${observedControls.join(", ") || "none"})`);
 }
 
-async function tapControl(id) {
+async function tapControl(id: string) {
   const node = await waitForControl(id);
   const bounds = node.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]/);
   assert.ok(bounds, `No bounds for ${id}`);
@@ -82,7 +84,7 @@ async function tapControl(id) {
   adb("shell", "input", "tap", String(Math.floor((left + right) / 2)), String(Math.floor((top + bottom) / 2)));
 }
 
-async function fillControl(id, value) {
+async function fillControl(id: string, value: string) {
   await tapControl(id);
   adb("shell", "input", "text", value);
   if (id === "pairing_code") {
@@ -92,7 +94,7 @@ async function fillControl(id, value) {
   }
 }
 
-async function rejected(auth) {
+async function rejected(auth: { type: "pair"; code: string } | { type: "resume"; credential: string }) {
   const socket = new WebSocket(url, { ca, handshakeTimeout: 10_000 });
   const closed = once(socket, "close", { signal: AbortSignal.timeout(12_000) });
   closed.catch(() => {});
@@ -148,6 +150,7 @@ try {
   await phone.waitUntilActive({ timeoutMs: 15_000 });
   await waitForControl("connection_status", "Active");
   const reconnectedSocket = latestSocket;
+  assert.ok(reconnectedSocket, "Companion must reconnect through the proxy");
   assert.notEqual(reconnectedSocket, pairedSocket);
   console.log("The companion paired over WSS and reconnected to the same handle.");
   await rejected({ type: "pair", code });
@@ -175,11 +178,11 @@ try {
   adb("shell", "cmd", "notification", "allow_listener", "com.mrpc/.PhoneNotifications");
   adb("shell", "cmd", "notification", "post", "-t", "RemoteNotificationFixture", "remote-test", "FixtureBody");
   const deadline = Date.now() + 10_000;
-  let notifications;
+  let notifications: NotificationSummary[] | undefined;
   do {
     await delay(500);
     try { notifications = await phone.searchNotifications("RemoteNotificationFixture"); }
-    catch (error) { if (error.code !== "permission_required") throw error; }
+    catch (error) { if (!(error instanceof PhoneError) || error.code !== "permission_required") throw error; }
   } while (!notifications?.length && Date.now() < deadline);
   assert.ok(notifications?.some(entry => entry.title === "RemoteNotificationFixture"), "Emulator notification missing");
   if (process.env.ANDROID_SCREENSHOT) {
