@@ -30,6 +30,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.14.3'
+      - name: Free disk space for emulator userdata
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/.ghcup
+          df -h /tmp
       - name: Install Android SDK components
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
