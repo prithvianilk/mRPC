@@ -2,6 +2,8 @@
 node_modules/
 dist/
 .gradle/
+.kotlin/
 **/build/
 android/local.properties
 .local/
+android/app/google-services.json

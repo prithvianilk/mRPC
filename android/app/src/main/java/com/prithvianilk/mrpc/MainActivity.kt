@@ -20,32 +20,49 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okhttp3.Response
+import android.content.ComponentName
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Build
+import android.os.IBinder
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
-    private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
-    private lateinit var phoneData: PhoneData
     private lateinit var status: TextView
     private lateinit var server: EditText
     private lateinit var code: EditText
     private lateinit var action: Button
     private lateinit var backdrop: CinematicBackdrop
-    @Volatile private var socket: WebSocket? = null
-    private var credential: String? = null
-    private var endpoint: String? = null
-    private var reconnect = false
+    private var service: ConnectionService? = null
+    private var visible = false
+    private val reconnect get() = service?.endpoint != null
+    private val render = {
+        service?.let {
+            if (it.endpoint != null) {
+                if (server.text.isEmpty()) server.setText(it.endpoint)
+            }
+            showConnectionState(it.status)
+            if (it.status == "Active" && hasWindowFocus()) requestMissingPermissions()
+        }
+        Unit
+    }
+    private val binding = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            service = (binder as ConnectionService.LocalBinder).service()
+            service?.onChange = render
+            if (visible) service?.resumeFromApp()
+            render()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName) {
+            service = null
+            showConnectionState("Disconnected")
+        }
+    }
     private var requestedPermissions = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        phoneData = PhoneData(applicationContext)
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -106,7 +123,7 @@ class MainActivity : Activity() {
             minHeight = dp(48)
             typeface = resources.getFont(R.font.inter)
             fontVariationSettings = "'wght' 500"
-            setOnClickListener { if (reconnect) disconnect() else startPairing() }
+            setOnClickListener { if (reconnect) service?.disconnect() else startPairing() }
         }
         status = TextView(this).apply {
             id = R.id.connection_status
@@ -135,6 +152,7 @@ class MainActivity : Activity() {
                 FrameLayout.LayoutParams(-1, -1))
         })
         page.requestFocus()
+        bindService(Intent(this, ConnectionService::class.java), binding, BIND_AUTO_CREATE)
         showConnectionState("Disconnected")
         if (ValueAnimator.areAnimatorsEnabled()) {
             fadeRise(heading, 0)
@@ -150,6 +168,17 @@ class MainActivity : Activity() {
         view.translationY = dp(24).toFloat()
         view.animate().alpha(1f).translationY(0f).setStartDelay(delay)
             .setDuration(800).setInterpolator(DecelerateInterpolator()).start()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        visible = true
+        service?.resumeFromApp()
+    }
+
+    override fun onStop() {
+        visible = false
+        super.onStop()
     }
 
     override fun onResume() {
@@ -171,99 +200,36 @@ class MainActivity : Activity() {
         }
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(code.windowToken, 0)
         code.text.clear()
-        credential = null
-        endpoint = address
-        reconnect = true
-        showConnectionState("Connecting")
-        connect(address, pairing)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            code.setText(pairing)
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+            return
+        }
+        if (!WakeSession.notificationsAllowed(this)) {
+            showConnectionState("Enable mRPC notifications to connect.")
+            return
+        }
+        service?.pair(address, pairing)
     }
 
-    private fun disconnect() {
-        reconnect = false
-        credential = null
-        val previous = socket
-        socket = null
-        previous?.close(1000, "Disconnected")
-        showConnectionState("Disconnected")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, results)
+        if (requestCode == 2) {
+            if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) startPairing()
+            else {
+                showConnectionState("Allow notifications to stay connected in background.")
+            }
+        }
     }
 
     private fun showConnectionState(message: String) {
+        action.isEnabled = service != null
         server.isEnabled = !reconnect
         code.isEnabled = !reconnect
         action.id = if (reconnect) R.id.disconnect else R.id.connect
         action.text = if (reconnect) "Disconnect" else "Connect"
         status.text = message
-    }
-
-    private fun connect(address: String, pairing: String? = null) {
-        val auth = if (pairing != null) JSONObject().put("type", "pair").put("code", pairing)
-            else JSONObject().put("type", "resume").put("credential", credential)
-        socket = client.newWebSocket(Request.Builder().url(address).build(), object : WebSocketListener() {
-            private var active = false
-
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                runOnUiThread { if (socket === webSocket) webSocket.send(auth.toString()) }
-            }
-
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                if (socket !== webSocket) return
-                val frame = try { JSONObject(text) } catch (_: Exception) { return }
-                when (frame.optString("type")) {
-                    "ready" -> {
-                        active = true
-                        runOnUiThread {
-                            if (socket === webSocket) {
-                                frame.optString("credential").takeIf { it.isNotEmpty() }?.let { credential = it }
-                                showConnectionState("Active")
-                                requestMissingPermissions()
-                            }
-                        }
-                    }
-                    "request" -> if (active) respond(webSocket, frame)
-                }
-            }
-
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                webSocket.close(code, null)
-                lost(webSocket, code == 1008)
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                lost(webSocket, false)
-            }
-        })
-    }
-
-    private fun respond(webSocket: WebSocket, frame: JSONObject) {
-        val response = JSONObject().put("type", "result").put("id", frame.optString("id"))
-        try {
-            val result = phoneData.invoke(frame.optString("operation"), frame.optJSONObject("params") ?: JSONObject())
-            response.put("ok", true).put("value", result)
-        } catch (error: OperationFailure) {
-            response.put("ok", false).put("error", error.code)
-        } catch (_: SecurityException) {
-            response.put("ok", false).put("error", "permission_required")
-        } catch (_: Exception) {
-            response.put("ok", false).put("error", "remote_error")
-        }
-        if (socket === webSocket) webSocket.send(response.toString())
-    }
-
-    private fun lost(webSocket: WebSocket, rejected: Boolean) = runOnUiThread {
-        if (socket !== webSocket) return@runOnUiThread
-        socket = null
-        if (rejected) credential = null
-        val address = endpoint
-        if (reconnect && credential != null && address != null) {
-            showConnectionState("Offline. Reconnecting")
-            status.postDelayed({
-                if (reconnect && socket == null && endpoint == address && credential != null) connect(address)
-            }, 2000)
-        } else {
-            reconnect = false
-            showConnectionState(if (rejected) "Password rejected. Get a new password."
-                else "Connection failed. Check the host.")
-        }
     }
 
     private fun relayAddress(host: String): String? {
@@ -289,11 +255,14 @@ class MainActivity : Activity() {
         if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 1)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && service?.status == "Active") requestMissingPermissions()
+    }
+
     override fun onDestroy() {
-        reconnect = false
-        val previous = socket
-        socket = null
-        previous?.cancel()
+        if (service?.onChange === render) service?.onChange = null
+        unbindService(binding)
         super.onDestroy()
     }
 }

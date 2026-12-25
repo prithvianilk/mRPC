@@ -4,6 +4,10 @@ import { createServer as createHttpsServer, type ServerOptions as TlsOptions } f
 import type { AddressInfo, Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
+import { cacheGoogleTokens, GoogleIdentityError, type GoogleTokenProvider } from "./google-tokens.js";
+
+export { createGoogleMetadataTokenProvider, GoogleIdentityError } from "./google-tokens.js";
+export type { GoogleAccessToken, GoogleTokenProvider } from "./google-tokens.js";
 
 export type PhoneState = "pending" | "active" | "offline" | "closed";
 export type DeviceStatus = { batteryPercent: number; charging: boolean };
@@ -32,9 +36,83 @@ export interface MobilePhone {
   searchNotifications(query: string, options?: SearchOptions): Promise<NotificationSummary[]>;
 }
 
-type RelayOptions = { path?: string; pairingLifetimeMs?: number };
+export type WakeSender = (token: string) => Promise<void>;
+type RelayOptions = { path?: string; pairingLifetimeMs?: number; sendWake?: WakeSender };
+
+export type FcmWakeOptions = {
+  projectId: string;
+  getAccessToken: () => Promise<string>;
+  origin?: string;
+  quotaProject?: string;
+};
+
+export class FcmSendError extends PhoneError {
+  constructor(public readonly httpStatus: number) {
+    super("offline");
+  }
+}
+
+export function createFcmWakeSender({
+  projectId, getAccessToken, quotaProject, origin = "https://fcm.googleapis.com"
+}: FcmWakeOptions): WakeSender {
+  const url = new URL(`/v1/projects/${encodeURIComponent(projectId)}/messages:send`, origin);
+  return async token => {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${await getAccessToken()}`,
+        "content-type": "application/json",
+        ...(quotaProject ? { "x-goog-user-project": quotaProject } : {})
+      },
+      redirect: "error",
+      body: JSON.stringify({ message: { token, data: { type: "wake" },
+        android: { priority: "HIGH", ttl: "30s" } } }),
+      signal: AbortSignal.timeout(5000)
+    });
+    await response.body?.cancel();
+    if (!response.ok) throw new FcmSendError(response.status);
+  };
+}
+
+export type WakeFailure =
+  | { kind: "identity" | "transport" }
+  | { kind: "fcm"; httpStatus: number };
+
+export type RelayFcmOptions = Omit<FcmWakeOptions, "getAccessToken"> & {
+  tokenProvider: GoogleTokenProvider;
+  onWakeFailure?: (failure: WakeFailure) => void;
+};
+
+function configureRelayFcm(options: RelayFcmOptions) {
+  if (!options.projectId?.trim()) throw new TypeError("FCM requires a Firebase project ID.");
+  if (typeof options.tokenProvider !== "function") {
+    throw new TypeError("FCM requires a renewable Google token provider.");
+  }
+  const tokens = cacheGoogleTokens(options.tokenProvider);
+  const send = createFcmWakeSender({ ...options, getAccessToken: tokens.getAccessToken });
+  return {
+    preflight: async () => { await tokens.getAccessToken(); },
+    close: tokens.close,
+    async sendWake(deviceToken: string) {
+      try {
+        await send(deviceToken);
+      } catch (error) {
+        let failure: WakeFailure;
+        if (error instanceof FcmSendError) {
+          if (error.httpStatus === 401) tokens.invalidate();
+          failure = { kind: "fcm", httpStatus: error.httpStatus };
+        } else {
+          failure = { kind: error instanceof GoogleIdentityError ? "identity" : "transport" };
+        }
+        try { options.onWakeFailure?.(failure); } catch { /* Diagnostics must not interrupt recovery. */ }
+        throw new PhoneError("offline");
+      }
+    }
+  };
+}
 
 export type MobilePhoneServerOptions = RelayOptions & {
+  fcm?: RelayFcmOptions;
   host?: string;
   port?: number;
   tls?: TlsOptions;
@@ -88,7 +166,11 @@ class PhoneSession implements MobilePhone {
   #pending = new Map<string, { result: (frame: Frame) => void; fail: (error: PhoneError) => void }>();
   #waiters = new Set<() => void>();
 
-  constructor(code: string, private readonly release: () => void) {
+  #wakeToken?: string;
+  #waking?: Promise<void>;
+  #lastWake = -Infinity;
+
+  constructor(code: string, private readonly release: () => void, private readonly sendWake?: WakeSender) {
     this.#code = code;
   }
 
@@ -103,6 +185,12 @@ class PhoneSession implements MobilePhone {
     socket.on("message", raw => {
       if (this.#socket !== socket) return;
       const frame = decode(raw.toString());
+      if (frame.type === "revoke") this.close();
+      if (frame.type === "wake.register" && this.sendWake && typeof frame.token === "string"
+          && frame.token.length > 0 && frame.token.length <= 4096) {
+        this.#wakeToken = frame.token;
+        socket.send(JSON.stringify({ type: "wake.registered" }));
+      }
       if (frame.type === "result" && typeof frame.id === "string") {
         this.#pending.get(frame.id)?.result(frame);
       }
@@ -113,7 +201,7 @@ class PhoneSession implements MobilePhone {
       this.#state = "offline";
       for (const pending of this.#pending.values()) pending.fail(new PhoneError("offline"));
     });
-    socket.send(JSON.stringify({ type: "ready", credential }));
+    socket.send(JSON.stringify({ type: "ready", credential, wake: !!this.sendWake }));
     this.#state = "active";
     for (const notify of this.#waiters) notify();
   }
@@ -139,6 +227,7 @@ class PhoneSession implements MobilePhone {
   close() {
     if (this.#state === "closed") return;
     this.#state = "closed";
+    this.#wakeToken = undefined;
     const socket = this.#socket;
     this.#socket = undefined;
     socket?.close(1008, "Pairing closed");
@@ -173,7 +262,24 @@ class PhoneSession implements MobilePhone {
     return this.#invoke<T[]>(operation, { query: query.trim(), limit });
   }
 
+  async #wakeIfOffline() {
+    if (this.#state !== "offline" || !this.#wakeToken || !this.sendWake) return;
+    if (!this.#waking) {
+      if (performance.now() - this.#lastWake < 5000) throw new PhoneError("offline");
+      this.#lastWake = performance.now();
+      const send = this.sendWake;
+      const token = this.#wakeToken;
+      this.#waking = this.waitUntilActive({ timeoutMs: 30_000 }).finally(() => {
+        this.#waking = undefined;
+      });
+      // The phone may reconnect independently even if push delivery fails.
+      void Promise.resolve().then(() => send(token)).catch(() => {});
+    }
+    await this.#waking;
+  }
+
   async #invoke<T>(operation: Operation, params = {}): Promise<T> {
+    if (this.#socket?.readyState !== WebSocket.OPEN) await this.#wakeIfOffline();
     const socket = this.#socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
       throw new PhoneError(this.#state === "closed" ? "closed" : "offline");
@@ -202,7 +308,7 @@ class PhoneSession implements MobilePhone {
   }
 }
 
-export function createPhoneServer({ path = "/phone", pairingLifetimeMs = 120_000 }: RelayOptions = {}) {
+export function createPhoneServer({ path = "/phone", pairingLifetimeMs = 120_000, sendWake }: RelayOptions = {}) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
   const codes = new Map<string, { phone: PhoneSession; expiresAt: number; redeem: () => string }>();
   const sessions = new Map<string, PhoneSession>();
@@ -220,7 +326,7 @@ export function createPhoneServer({ path = "/phone", pairingLifetimeMs = 120_000
       clearTimeout(expiry);
       if (token) sessions.delete(token);
       else codes.delete(code);
-    });
+    }, sendWake);
     const expiry = setTimeout(() => phone.close(), pairingLifetimeMs);
     expiry.unref();
     codes.set(code, {
@@ -284,15 +390,17 @@ export function createPhoneServer({ path = "/phone", pairingLifetimeMs = 120_000
 }
 
 export function newMobilePhoneServer({
-  host = "127.0.0.1", port = 0, tls, path = "/phone", pairingLifetimeMs
+  host = "127.0.0.1", port = 0, tls, path = "/phone", pairingLifetimeMs, sendWake, fcm
 }: MobilePhoneServerOptions = {}): MobilePhoneServer {
   if (!tls && !["127.0.0.1", "::1", "localhost"].includes(host)) {
     throw new TypeError("TLS is required when listening outside loopback.");
   }
 
+  if (fcm && sendWake) throw new TypeError("Configure either fcm or sendWake, not both.");
+  const configuredFcm = fcm ? configureRelayFcm(fcm) : undefined;
   const notFound: RequestListener = (_request, response) => response.writeHead(404).end();
   const listener = tls ? createHttpsServer(tls, notFound) : createHttpServer(notFound);
-  const relay = createPhoneServer({ path, pairingLifetimeMs });
+  const relay = createPhoneServer({ path, pairingLifetimeMs, sendWake: configuredFcm?.sendWake ?? sendWake });
   const connections = new Set<Socket>();
   listener.on("connection", socket => {
     connections.add(socket);
@@ -302,22 +410,30 @@ export function newMobilePhoneServer({
     if (!relay.handleUpgrade(request, socket, head)) socket.destroy();
   });
   const hostname = host.includes(":") ? `[${host}]` : host;
-  const url = new Promise<string>((resolve, reject) => {
+  const listen = () => new Promise<string>((resolve, reject) => {
     listener.once("error", reject);
     listener.listen(port, host, () => {
       const address = listener.address() as AddressInfo;
       resolve(`${tls ? "wss" : "ws"}://${hostname}:${address.port}${path}`);
     });
   });
-  void url.catch(() => relay.close());
-
   let closing: Promise<void> | undefined;
+  const url = configuredFcm ? configuredFcm.preflight().then(() => {
+    if (closing) throw new PhoneError("closed");
+    return listen();
+  }) : listen();
+  void url.catch(() => {
+    relay.close();
+    configuredFcm?.close();
+  });
+
   return {
     getUrl() { return url; },
     [createPhone]() { return relay.MobilePhone.new().phone; },
     close() {
       if (!closing) {
         relay.close();
+        configuredFcm?.close();
         closing = url.then(() => new Promise<void>((resolve, reject) => {
           listener.close(error => error ? reject(error) : resolve());
           // Include connections still negotiating TLS or sending their HTTP headers.

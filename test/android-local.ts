@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { connect, createServer, type Socket } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
@@ -17,8 +18,41 @@ const adbCommand = (args: string[], timeout: number) => execFileSync(ADB, ["-s",
 });
 const adb = (...args: string[]) => adbCommand(args, 25_000);
 const ca = readFileSync(`${MRPC_E2E_DIR}/res/raw/e2e_ca.pem`);
+let pushCount = 0;
+let pushFailure: unknown;
+const mockFcm = createHttpServer(async (request, response) => {
+  try {
+    assert.equal(request.method, "POST");
+    assert.equal(request.url, "/v1/projects/mrpc-test/messages:send");
+    assert.equal(request.headers.authorization, "Bearer mock-access-token");
+    assert.equal(request.headers["x-goog-user-project"], "mrpc-test-quota");
+    let body = "";
+    for await (const chunk of request) body += String(chunk);
+    assert.deepEqual(JSON.parse(body), {
+      message: { token: "mrpc-e2e-device", data: { type: "wake" }, android: { priority: "HIGH", ttl: "30s" } }
+    });
+    pushCount++;
+    // Model the temporary background-start exemption granted by high-priority FCM.
+    adb("shell", "cmd", "deviceidle", "tempwhitelist", "-d", "15000", "com.prithvianilk.mrpc");
+    adb("shell", "am", "broadcast", "-n", "com.prithvianilk.mrpc/.MockWakeReceiver", "-a", "com.prithvianilk.mrpc.TEST_WAKE");
+    response.writeHead(200, { "content-type": "application/json" }).end('{"name":"projects/mrpc-test/messages/test"}');
+  } catch (error) {
+    pushFailure = error;
+    response.writeHead(500).end();
+  }
+});
+mockFcm.listen(0, "127.0.0.1");
+await once(mockFcm, "listening");
+const fcmAddress = mockFcm.address();
+assert.ok(fcmAddress && typeof fcmAddress === "object");
 const server = newMobilePhoneServer({
   pairingLifetimeMs: 5 * 60_000,
+  fcm: {
+    projectId: "mrpc-test",
+    quotaProject: "mrpc-test-quota",
+    origin: `http://127.0.0.1:${fcmAddress.port}`,
+    tokenProvider: async () => ({ accessToken: "mock-access-token", expiresAt: Date.now() + 600_000 })
+  },
   tls: {
     key: readFileSync(`${MRPC_E2E_DIR}/server.key`),
     cert: readFileSync(`${MRPC_E2E_DIR}/server.pem`)
@@ -156,6 +190,7 @@ try {
   adb("shell", "pm", "revoke", "com.prithvianilk.mrpc", "android.permission.READ_CONTACTS");
   adb("shell", "pm", "revoke", "com.prithvianilk.mrpc", "android.permission.READ_SMS");
   adb("shell", "cmd", "notification", "disallow_listener", "com.prithvianilk.mrpc/.PhoneNotifications");
+  adb("shell", "pm", "grant", "com.prithvianilk.mrpc", "android.permission.POST_NOTIFICATIONS");
   const launch = adb("shell", "am", "start", "-W", "-n", "com.prithvianilk.mrpc/.MainActivity");
   assert.match(launch, /^Status:\s+ok\s*$/m, "Android could not launch the companion activity");
   await waitForControl("connection_status", "Disconnected");
@@ -237,15 +272,15 @@ try {
   await userDisconnected;
   await waitForControl("connection_status", "Disconnected");
   await delay(2_500);
-  assert.equal(phone.getState(), "offline");
+  assert.equal(phone.getState(), "closed");
   assert.equal(latestSocket, lastUpgradeBeforeDisconnect, "Manual disconnect must stop automatic reconnection");
-  await assert.rejects(phone.searchMessages(smsBatchFilter), { code: "offline" });
+  await assert.rejects(phone.searchMessages(smsBatchFilter), { code: "closed" });
   adb("shell", "dumpsys", "battery", "unplug");
   try {
     adb("shell", "input", "keyevent", "KEYCODE_SLEEP");
     adb("shell", "dumpsys", "deviceidle", "force-idle");
     assert.equal(adb("shell", "dumpsys", "deviceidle", "get", "deep").trim(), "IDLE");
-    await assert.rejects(phone.searchMessages(smsBatchFilter), { code: "offline" });
+    await assert.rejects(phone.searchMessages(smsBatchFilter), { code: "closed" });
     assert.equal(latestSocket, lastUpgradeBeforeDisconnect, "Connector must stay offline during Doze");
   } finally {
     adb("shell", "dumpsys", "deviceidle", "unforce");
@@ -263,6 +298,55 @@ try {
   await restarted.waitUntilActive();
   assert.equal((await restarted.searchMessages(smsBatchFilter)).length, 3);
   console.log("Disconnect stayed offline through forced Doze. Local wake and a fresh pairing restored SMS access.");
+  adb("shell", "settings", "put", "global", "always_finish_activities", "1");
+  try {
+    adb("shell", "input", "keyevent", "KEYCODE_HOME");
+    await delay(1500);
+    assert.match(adb("shell", "dumpsys", "activity", "services", "com.prithvianilk.mrpc"), /isForeground=true/);
+    latestSocket?.destroy();
+    await delay(500);
+    assert.equal(restarted.getState(), "offline");
+    await restarted.waitUntilActive({ timeoutMs: 15_000 });
+    await restarted.getDeviceStatus();
+  } finally {
+    adb("shell", "settings", "put", "global", "always_finish_activities", "0");
+  }
+  await delay(3500);
+  assert.equal(restarted.getState(), "active", "The background connection must stay up without requests");
+  assert.equal(pushCount, 0, "Socket repair in the live process must not need a push");
+  assert.match(adb("shell", "dumpsys", "notification", "--noredact"), /mRPC · Active/);
+  console.log("Pairing kept the socket and ongoing notification after closing the screen and repaired a dropped socket.");
+
+  const pid = adb("shell", "pidof", "com.prithvianilk.mrpc").trim();
+  assert.match(pid, /^\d+$/);
+  // Kill the debuggable fixture process without setting Android's force-stopped flag.
+  adb("shell", "run-as", "com.prithvianilk.mrpc", "kill", "-9", pid);
+  const deathDeadline = Date.now() + 5000;
+  while (restarted.getState() === "active" && Date.now() < deathDeadline) await delay(50);
+  assert.equal(restarted.getState(), "offline");
+  assert.equal(adb("shell", "pidof", "com.prithvianilk.mrpc", "||", "true").trim(), "", "Test must wake a dead process");
+  const results = await Promise.all([
+    restarted.searchMessages(smsBatchFilter),
+    restarted.getDeviceStatus()
+  ]).catch(error => { throw pushFailure ?? error; });
+  assert.equal(results[0].length, 3);
+  assert.equal(pushCount, 1, "Concurrent RPCs must share one wake");
+  assert.ok(results[1].batteryPercent >= 0);
+  await delay(3500);
+  assert.equal(restarted.getState(), "active");
+  assert.match(adb("shell", "dumpsys", "activity", "services", "com.prithvianilk.mrpc"), /isForeground=true/);
+  assert.match(adb("shell", "dumpsys", "notification", "--noredact"), /mRPC · Active/);
+  console.log("One mock FCM push recovered the killed process, served both RPCs, and restored the ongoing connection.");
+
+  adb("shell", "am", "force-stop", "com.prithvianilk.mrpc");
+  const stopDeadline = Date.now() + 5000;
+  while (restarted.getState() === "active" && Date.now() < stopDeadline) await delay(50);
+  assert.equal(restarted.getState(), "offline");
+  assert.equal(adb("shell", "pidof", "com.prithvianilk.mrpc", "||", "true").trim(), "");
+  adb("shell", "am", "start", "-W", "-n", "com.prithvianilk.mrpc/.MainActivity");
+  await waitForControl("connection_status", "Active");
+  await restarted.getDeviceStatus();
+  assert.equal(pushCount, 1, "Reopening after force-stop must recover using the saved pairing");
   restarted.close();
   await waitForControl("connection_status", rejectedStatus);
   assert.equal(restarted.getState(), "closed");
@@ -270,6 +354,7 @@ try {
 } finally {
   latestSocket?.destroy();
   proxy.close();
+  mockFcm.close();
   await server.close();
   adb("reverse", "--remove", "tcp:" + port);
 }
