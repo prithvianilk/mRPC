@@ -112,15 +112,16 @@ async function waitForBoot(emulator: ChildProcess, serial: string) {
 }
 
 async function runAndroidTests(serial: string, adb: (...args: string[]) => void) {
-  const test = () => run(process.execPath, [androidTests], { stdio: "inherit", timeout: 10 * 60_000 });
+  const testTimeoutSeconds = 10 * 60;
+  const test = () => run(process.execPath, [androidTests], { stdio: "inherit", timeout: testTimeoutSeconds * 1_000 });
   if (!env.ANDROID_VIDEO) return test();
 
   const output = resolve(root, env.ANDROID_VIDEO);
   mkdirSync(dirname(output), { recursive: true });
-  const deviceVideo = "/sdcard/mrpc-e2e.mp4";
+  const deviceVideo = "/data/local/tmp/mrpc-e2e.mp4";
   const devicePid = "/data/local/tmp/mrpc-screenrecord.pid";
   const recorder = spawn(adbTool, ["-s", serial, "shell",
-    `echo $$ > ${devicePid} && exec screenrecord --bit-rate 1500000 --time-limit 180 ${deviceVideo}`], {
+    `echo $$ > ${devicePid} && exec screenrecord --bit-rate 1500000 --time-limit ${testTimeoutSeconds} ${deviceVideo}`], {
     cwd: root, env, stdio: ["ignore", "ignore", "inherit"]
   });
   const closed = once(recorder, "close");
