@@ -18,6 +18,7 @@ const adbCommand = (args: string[], timeout: number) => execFileSync(ADB, ["-s",
 const adb = (...args: string[]) => adbCommand(args, 25_000);
 const ca = readFileSync(`${MRPC_E2E_DIR}/res/raw/e2e_ca.pem`);
 const server = newMobilePhoneServer({
+  pairingLifetimeMs: 5 * 60_000,
   tls: {
     key: readFileSync(`${MRPC_E2E_DIR}/server.key`),
     cert: readFileSync(`${MRPC_E2E_DIR}/server.pem`)

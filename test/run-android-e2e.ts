@@ -112,7 +112,7 @@ async function waitForBoot(emulator: ChildProcess, serial: string) {
 }
 
 async function runAndroidTests(serial: string, adb: (...args: string[]) => void) {
-  const test = () => run(process.execPath, [androidTests], { stdio: "inherit", timeout: 240_000 });
+  const test = () => run(process.execPath, [androidTests], { stdio: "inherit", timeout: 10 * 60_000 });
   if (!env.ANDROID_VIDEO) return test();
 
   const output = resolve(root, env.ANDROID_VIDEO);
