@@ -1,0 +1,40 @@
+@startuml
+title mRPC · pairing and method calls
+skinparam shadowing false
+hide footbox
+
+participant "Node.js host" as Host
+participant "TypeScript library\nMobilePhone" as Library
+participant "Kotlin companion" as Phone
+actor "Phone owner" as Owner
+participant "Android APIs" as Android
+
+Host -> Library : MobilePhone.new() returns handle and code
+Owner -> Phone : Enter pairing code
+Phone -> Library : Open outbound WSS and redeem code
+Library -> Library : Store pairing and socket in memory
+Library --> Phone : Return reconnect credential
+
+Host -> Library : phone.getDeviceStatus()
+Library -> Phone : Forward typed request over WSS
+Phone -> Android : Read battery status
+Android --> Phone : Return status
+Phone --> Library : Return typed result
+Library --> Host : Resolve status
+
+Host -> Library : phone.searchMessages({ title, desc })
+Library -> Phone : Forward search over the same session
+alt SMS permission granted
+  Phone -> Android : Query matching SMS
+  Android --> Phone : Return bounded results
+  Phone --> Library : Return matches
+else SMS permission unavailable
+  Phone --> Library : Return permission_required
+end
+Library --> Host : Resolve matches or reject with error
+
+note over Host, Library
+  Calls fail with offline status when a paired phone is disconnected.
+  A server restart requires fresh pairing.
+end note
+@enduml

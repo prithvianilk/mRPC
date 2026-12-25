@@ -1,0 +1,7 @@
+<resources>
+    <item name="relay_url" type="id" />
+    <item name="pairing_code" type="id" />
+    <item name="connect" type="id" />
+    <item name="disconnect" type="id" />
+    <item name="connection_status" type="id" />
+</resources>

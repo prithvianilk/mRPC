@@ -1,0 +1,13 @@
+{
+  "name": "mrpc",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": "./dist/index.js",
+  "files": ["dist"],
+  "scripts": {"build":"tsc", "test":"npm run build && node --test test/relay.test.mjs", "test:e2e:android":"node test/run-android-e2e.mjs"},
+  "engines":{"node":">=20"},
+  "dependencies":{"ws":"^8.18.3"},
+  "devDependencies":{"@types/node":"^20.19.0","@types/ws":"^8.18.1","typescript":"^5.9.3"}
+}

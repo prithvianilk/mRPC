@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.Mrpc" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#0f172a</item>
+        <item name="android:windowBackground">#f8fafc</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

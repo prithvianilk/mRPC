@@ -1,0 +1,36 @@
+@startuml
+!pragma layout smetana
+title mRPC · v0
+left to right direction
+skinparam shadowing false
+skinparam componentStyle rectangle
+
+actor "Phone owner" as Owner
+component "Host application\nNode.js backend" as Host
+
+package "TypeScript library" #EAF2FF {
+  component "MobilePhone\ngetDeviceStatus()\nsearchContacts(query)\nsearchMessages({ title, desc })\nsearchNotifications(query)" as API
+  component "Phone session manager\nPairing and request routing" as Session
+  component "In-memory state\nPairings and live sockets" as Memory
+}
+
+package "Android phone" #ECF8EE {
+  component "Kotlin companion" as App
+  component "Typed operation handlers" as Handlers
+  component "Android APIs\nBattery, contacts, SMS, notifications" as Android
+}
+
+Host --> API : Typed method calls
+API --> Session
+Session --> Memory
+App -left-> Session : Phone opens outbound WSS
+App --> Handlers
+Handlers --> Android
+Owner --> App : Enter pairing code\nGrant data permissions
+
+note bottom of Memory
+  Server restart clears pairings.
+  A network reconnect can reuse
+  the pairing while the process lives.
+end note
+@enduml
