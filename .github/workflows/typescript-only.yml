@@ -1,0 +1,22 @@
+name: TypeScript source policy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  typescript-only:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reject tracked JavaScript source
+        run: |
+          files=$(git ls-files -- ':(icase,glob)**/*.js' ':(icase,glob)**/*.jsx' ':(icase,glob)**/*.mjs' ':(icase,glob)**/*.cjs')
+          if [[ -n "$files" ]]; then
+            printf 'Use TypeScript for these files:\n%s\n' "$files"
+            exit 1
+          fi
