@@ -4,26 +4,22 @@ A Node.js library and Android companion for reading data from a paired phone. On
 
 ## Node.js
 
-Run `npm ci` and `npm run build`. Attach the relay to your HTTPS server's upgrade handler.
+Run `npm ci` and `npm run build`. The SDK starts the relay and you create one handle per phone.
 
 ```ts
-import { createServer } from "node:https";
-import { createPhoneServer } from "mrpc";
+import { MobilePhone, newMobilePhoneServer } from "mrpc";
 
-const relay = createPhoneServer();
-const server = createServer({ key, cert });
-server.on("upgrade", (request, socket, head) => {
-  if (!relay.handleUpgrade(request, socket, head)) socket.destroy();
-});
-server.listen(8443);
+const server = newMobilePhoneServer();
+const mobilePhone = MobilePhone.new(server);
 
-const { phone, code } = relay.MobilePhone.new();
-// Show code to the intended user through your application's private UI.
-await phone.waitUntilActive({ timeoutMs: 120_000 });
-const messages = await phone.searchMessages({ title: "HDFC", desc: "OTP" });
+// Privately give the intended user the endpoint (await server.url) and mobilePhone.code.
+await mobilePhone.waitUntilActive({ timeoutMs: 120_000 });
+const messages = await mobilePhone.searchMessages({ title: "HDFC", desc: "OTP" });
 ```
 
-Enter the server address in **Host** and the pairing code in **Password**, then tap **Connect**. A bare host uses WSS and defaults to `/phone`; you can also enter the full relay URL. The first successful redemption consumes the code. Android asks for any missing contacts and SMS permissions after pairing. Notification access is enabled separately in Android Settings. The companion retains its reconnect credential while the activity is running. The host can close a phone handle to revoke its pairing. Restarting the relay clears all pairings. Closing the Android activity requires a new pairing.
+By default the server listens on loopback on an available port. For a real phone, point a TLS-terminating proxy at that listener or configure the SDK with `newMobilePhoneServer({ host: "0.0.0.0", port: 8443, tls: { key, cert } })`. Give the phone the reachable WSS URL whose hostname matches the certificate. Call `await server.close()` to shut down the relay and all its sessions. Existing HTTPS hosts can still use `createPhoneServer()` with their own upgrade handler.
+
+Enter the server address in **Host** and `mobilePhone.code` in **Password**, then tap **Connect**. A bare host uses WSS and defaults to `/phone`. The first successful redemption consumes the code. Android asks for any missing contacts and SMS permissions after pairing. Notification access is enabled separately in Android Settings. The companion retains its reconnect credential while the activity is running. Call `mobilePhone.close()` to revoke its pairing. Restarting the relay clears all pairings. Closing the Android activity requires a new pairing.
 
 `searchMessages({ title, desc })` returns up to 20 newest matching SMS as `{ address, body, timestamp }`. For SMS, `title` means sender address or sender ID and `desc` means message body. Supply either filter or both. When both are supplied, both must match. Filters use case-insensitive contains matching for ASCII and treat `%` and `_` literally. The response includes the full stored body. Search requires SMS access, which depends on the Android version, device, and installer policy. SDK 36.1 also documents a privileged permission for querying OTP-bearing SMS where that restriction applies. Update the relay library and APK together for the new search request format. [Android SMS permissions](https://developer.android.com/reference/android/Manifest.permission#READ_SMS) · [Android OTP permission](https://developer.android.com/reference/android/Manifest.permission#RECEIVE_SENSITIVE_NOTIFICATIONS)
 

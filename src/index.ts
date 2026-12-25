@@ -1,5 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import type { IncomingMessage } from "node:http";
+import { createServer as createHttpServer, type IncomingMessage, type RequestListener } from "node:http";
+import { createServer as createHttpsServer, type ServerOptions as TlsOptions } from "node:https";
+import type { AddressInfo, Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 
@@ -29,6 +31,29 @@ export interface MobilePhone {
   searchNotifications(query: string, options?: SearchOptions): Promise<NotificationSummary[]>;
 }
 
+type PhoneWithCode = MobilePhone & { readonly code: string };
+interface RelayOptions { path?: string; pairingLifetimeMs?: number }
+
+export interface MobilePhoneServerOptions extends RelayOptions {
+  host?: string;
+  port?: number;
+  tls?: TlsOptions;
+}
+
+const createPhone = Symbol("createPhone");
+
+export interface MobilePhoneServer {
+  readonly url: Promise<string>;
+  [createPhone](): PhoneWithCode;
+  close(): Promise<void>;
+}
+
+export const MobilePhone = {
+  new(server: MobilePhoneServer): PhoneWithCode {
+    return server[createPhone]();
+  }
+};
+
 type Frame = Record<string, unknown>;
 
 function decode(raw: string): Frame {
@@ -57,13 +82,17 @@ function validResult(operation: Operation, value: unknown): boolean {
 }
 
 class PhoneSession implements MobilePhone {
+  readonly #code: string;
   #state: PhoneState = "pending";
   #socket?: WebSocket;
   #pending = new Map<string, { result: (frame: Frame) => void; fail: (error: PhoneError) => void }>();
   #waiters = new Set<() => void>();
 
-  constructor(private readonly release: () => void) {}
+  constructor(code: string, private readonly release: () => void) {
+    this.#code = code;
+  }
 
+  get code(): string { return this.#code; }
   get state(): PhoneState { return this.#state; }
 
   attach(socket: WebSocket, credential?: string) {
@@ -173,10 +202,7 @@ class PhoneSession implements MobilePhone {
   }
 }
 
-export function createPhoneServer({ path = "/phone", pairingLifetimeMs = 120_000 }: {
-  path?: string;
-  pairingLifetimeMs?: number;
-} = {}) {
+export function createPhoneServer({ path = "/phone", pairingLifetimeMs = 120_000 }: RelayOptions = {}) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
   const codes = new Map<string, { phone: PhoneSession; expiresAt: number; redeem: () => string }>();
   const sessions = new Map<string, PhoneSession>();
@@ -184,10 +210,10 @@ export function createPhoneServer({ path = "/phone", pairingLifetimeMs = 120_000
   const resetAttempts = setInterval(() => attempts.clear(), 60_000);
   resetAttempts.unref();
 
-  function newPhone(): { phone: MobilePhone; code: string } {
+  function newPhone(): { phone: PhoneWithCode; code: string } {
     const code = randomBytes(12).toString("hex");
     let token: string | undefined;
-    const phone = new PhoneSession(() => {
+    const phone = new PhoneSession(code, () => {
       clearTimeout(expiry);
       codes.delete(code);
       if (token) sessions.delete(token);
@@ -243,12 +269,59 @@ export function createPhoneServer({ path = "/phone", pairingLifetimeMs = 120_000
       return true;
     },
     close() {
+      if (closed) return;
       closed = true;
       clearInterval(resetAttempts);
       for (const { phone } of codes.values()) phone.close();
       for (const phone of sessions.values()) phone.close();
       for (const ws of wss.clients) ws.terminate();
       wss.close();
+    }
+  };
+}
+
+export function newMobilePhoneServer({
+  host = "127.0.0.1", port = 0, tls, path = "/phone", pairingLifetimeMs
+}: MobilePhoneServerOptions = {}): MobilePhoneServer {
+  if (!tls && !["127.0.0.1", "::1", "localhost"].includes(host)) {
+    throw new TypeError("TLS is required when listening outside loopback.");
+  }
+
+  const notFound: RequestListener = (_request, response) => response.writeHead(404).end();
+  const listener = tls ? createHttpsServer(tls, notFound) : createHttpServer(notFound);
+  const relay = createPhoneServer({ path, pairingLifetimeMs });
+  const connections = new Set<Socket>();
+  listener.on("connection", socket => {
+    connections.add(socket);
+    socket.once("close", () => connections.delete(socket));
+  });
+  listener.on("upgrade", (request, socket, head) => {
+    if (!relay.handleUpgrade(request, socket, head)) socket.destroy();
+  });
+  const hostname = host.includes(":") ? `[${host}]` : host;
+  const url = new Promise<string>((resolve, reject) => {
+    listener.once("error", reject);
+    listener.listen(port, host, () => {
+      const address = listener.address() as AddressInfo;
+      resolve(`${tls ? "wss" : "ws"}://${hostname}:${address.port}${path}`);
+    });
+  });
+  void url.catch(() => relay.close());
+
+  let closing: Promise<void> | undefined;
+  return {
+    url,
+    [createPhone]() { return relay.MobilePhone.new().phone; },
+    close() {
+      if (!closing) {
+        relay.close();
+        closing = url.then(() => new Promise<void>((resolve, reject) => {
+          listener.close(error => error ? reject(error) : resolve());
+          // Include connections still negotiating TLS or sending their HTTP headers.
+          for (const socket of connections) socket.destroy();
+        }), () => {});
+      }
+      return closing;
     }
   };
 }
