@@ -190,6 +190,8 @@ try {
   const adb = (...args: string[]) => run(adbTool, ["-s", serial, ...args], { stdio: "inherit", timeout: 60_000 });
   // Avoid competing with test input and screen recording on the hosted software renderer.
   if (onGitHub) {
+    // The inbox belongs to TelephonyProvider. Keep the separate Messages UI from preempting the test.
+    adb("shell", "am", "force-stop", "com.google.android.apps.messaging");
     adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "0");
     for (const setting of ["window_animation_scale", "transition_animation_scale", "animator_duration_scale"]) {
       adb("shell", "settings", "put", "global", setting, "0");

@@ -140,7 +140,6 @@ try {
   adb("shell", "am", "force-stop", "com.mrpc");
   adb("shell", "pm", "revoke", "com.mrpc", "android.permission.READ_CONTACTS");
   adb("shell", "pm", "revoke", "com.mrpc", "android.permission.READ_SMS");
-  seedSmsFixtures(adb);
   adb("shell", "cmd", "notification", "disallow_listener", "com.mrpc/.PhoneNotifications");
   const launch = adb("shell", "am", "start", "-W", "-n", "com.mrpc/.MainActivity");
   assert.match(launch, /^Status:\s+ok\s*$/m, "Android could not launch the companion activity");
@@ -199,6 +198,7 @@ try {
     "--bind", "data1:s:+15550100001");
   assert.ok((await phone.searchContacts("RemoteContactFixture"))
     .some(contact => contact.name === "RemoteContactFixture" && contact.number === "+15550100001"));
+  seedSmsFixtures(adb);
   await assertSmsSearch(phone);
   adb("shell", "cmd", "notification", "allow_listener", "com.mrpc/.PhoneNotifications");
   adb("shell", "cmd", "notification", "post", "-t", "RemoteNotificationFixture", "remote-test", "FixtureBody");
