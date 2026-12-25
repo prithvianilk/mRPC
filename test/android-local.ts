@@ -47,7 +47,7 @@ console.log("Local HTTPS/WSS relay is listening.");
 
 const layoutFile = "/data/local/tmp/mrpc-window.xml";
 const uiNode = (xml: string, id: string) => xml.match(/<node\b[^>]*>/g)?.find(node =>
-  node.includes(`resource-id="com.mrpc:id/${id}"`) ||
+  node.includes(`resource-id="com.prithvianilk.mrpc:id/${id}"`) ||
   (id === "permission_allow_button" && node.includes(`.permissioncontroller:id/${id}"`)));
 
 async function waitForControl(id: string, expectedText?: string) {
@@ -152,11 +152,11 @@ try {
   const code = phone.getCode();
   assert.equal(phone.getState(), "pending");
   adb("reverse", "tcp:" + port, "tcp:" + port);
-  adb("shell", "am", "force-stop", "com.mrpc");
-  adb("shell", "pm", "revoke", "com.mrpc", "android.permission.READ_CONTACTS");
-  adb("shell", "pm", "revoke", "com.mrpc", "android.permission.READ_SMS");
-  adb("shell", "cmd", "notification", "disallow_listener", "com.mrpc/.PhoneNotifications");
-  const launch = adb("shell", "am", "start", "-W", "-n", "com.mrpc/.MainActivity");
+  adb("shell", "am", "force-stop", "com.prithvianilk.mrpc");
+  adb("shell", "pm", "revoke", "com.prithvianilk.mrpc", "android.permission.READ_CONTACTS");
+  adb("shell", "pm", "revoke", "com.prithvianilk.mrpc", "android.permission.READ_SMS");
+  adb("shell", "cmd", "notification", "disallow_listener", "com.prithvianilk.mrpc/.PhoneNotifications");
+  const launch = adb("shell", "am", "start", "-W", "-n", "com.prithvianilk.mrpc/.MainActivity");
   assert.match(launch, /^Status:\s+ok\s*$/m, "Android could not launch the companion activity");
   await waitForControl("connection_status", "Disconnected");
   await waitForControl("relay_url", "Host");
@@ -215,7 +215,7 @@ try {
     .some(contact => contact.name === "RemoteContactFixture" && contact.number === "+15550100001"));
   seedSmsFixtures(adb);
   await assertSmsSearch(phone);
-  adb("shell", "cmd", "notification", "allow_listener", "com.mrpc/.PhoneNotifications");
+  adb("shell", "cmd", "notification", "allow_listener", "com.prithvianilk.mrpc/.PhoneNotifications");
   adb("shell", "cmd", "notification", "post", "-t", "RemoteNotificationFixture", "remote-test", "FixtureBody");
   const deadline = Date.now() + 10_000;
   let notifications: NotificationSummary[] | undefined;
@@ -228,7 +228,7 @@ try {
   if (process.env.ANDROID_SCREENSHOT) {
     writeFileSync(process.env.ANDROID_SCREENSHOT, execFileSync(ADB, ["-s", ANDROID_SERIAL, "exec-out", "screencap", "-p"]));
   }
-  adb("shell", "cmd", "notification", "disallow_listener", "com.mrpc/.PhoneNotifications");
+  adb("shell", "cmd", "notification", "disallow_listener", "com.prithvianilk.mrpc/.PhoneNotifications");
   await assert.rejects(phone.searchNotifications("RemoteNotificationFixture"), { code: "permission_required" });
   const lastUpgradeBeforeDisconnect = latestSocket;
   const userDisconnected = once(reconnectedSocket, "close", { signal: AbortSignal.timeout(40_000) });

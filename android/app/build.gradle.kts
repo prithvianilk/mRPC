@@ -7,10 +7,10 @@ val e2eDir = providers.gradleProperty("mrpcE2eDir").orNull?.let(::file)
 if (e2eDir != null) layout.buildDirectory.set(e2eDir.resolve("build"))
 
 android {
-    namespace = "com.mrpc"
+    namespace = "com.prithvianilk.mrpc"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.mrpc"
+        applicationId = "com.prithvianilk.mrpc"
         minSdk = 27
         targetSdk = 35
     }
